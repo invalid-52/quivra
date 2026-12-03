@@ -6,6 +6,9 @@ import {
   getSyncQueue,
   loadWorkspaceSnapshot,
   putCapsule,
+  putAttachment,
+  putSavedSearch,
+  putTemplate,
   putCollection,
   putFlashcard,
   putItem,
@@ -96,9 +99,17 @@ export async function ensureUserWorkspace(userId: string): Promise<string> {
 }
 
 export async function flushSyncQueue(userId: string, workspaceId: string): Promise<SyncStatusReport> {
+  const flush = () => flushAccountQueue(userId, workspaceId);
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    return navigator.locks.request(`quivra-sync:${userId}`, flush);
+  }
+  return flush();
+}
+
+async function flushAccountQueue(userId: string, workspaceId: string): Promise<SyncStatusReport> {
   const client = requireSupabase();
   const pending = (await getSyncQueue(userId)).filter(
-    (q) => q.status === 'pending' || q.status === 'error',
+    (q) => q.status !== 'conflict',
   );
 
   let syncedCount = 0;
@@ -178,7 +189,7 @@ async function pushSingleMutation(
       .select('id, version, title, content, tags, status, priority, updated_at')
       .eq('id', cloudId)
       .eq('workspace_id', workspaceId)
-      .maybeSingle();
+      .maybeSingle().throwOnError();
 
     if (remote && remote.version > (entry.baseVersion ?? 1)) {
       const conflict: SyncConflictRecord = {
@@ -199,7 +210,7 @@ async function pushSingleMutation(
     }
 
     const nextVersion = (remote?.version ?? entry.baseVersion ?? 0) + 1;
-    const { error } = await client.from('knowledge_items').upsert({
+    const record = {
       id: cloudId,
       workspace_id: workspaceId,
       owner_id: userId,
@@ -231,11 +242,22 @@ async function pushSingleMutation(
       completed_at: item.completedAt ? new Date(item.completedAt).toISOString() : null,
       trashed_at: item.trashedAt ? new Date(item.trashedAt).toISOString() : null,
       deleted_at: item.deletedAt ? new Date(item.deletedAt).toISOString() : null,
+    };
+    if (remote) {
+      const {data} = await client.from('knowledge_items').update(record)
+        .eq('workspace_id', workspaceId).eq('id', cloudId).eq('version', remote.version)
+        .select('id').maybeSingle().throwOnError();
+      if (!data) throw new Error('The remote note changed during sync. Retry to review the conflict.');
+    } else {
+      await client.from('knowledge_items').insert(record).throwOnError();
+    }
+    await dexieDb.transaction('rw', dexieDb.items, dexieDb.syncQueue, async () => {
+      const key = makeScopedKey(userId, item.id);
+      await dexieDb.items.update(key, {'data.version': nextVersion});
+      await dexieDb.syncQueue.where('accountScope').equals(userId)
+        .filter(q => q.entityType === 'item' && q.entityId === item.id && q.status === 'pending' && q.baseVersion === entry.baseVersion)
+        .modify({baseVersion:nextVersion});
     });
-    if (error) throw new Error(error.message);
-
-    // Update local version after backend confirmation
-    await putItem({ ...item, version: nextVersion }, { skipQueue: true, scope: userId });
     return 'ok';
   }
 
@@ -406,6 +428,17 @@ async function pushSingleMutation(
   throw new Error(`Cloud synchronization for ${entry.entityType} is pending. The local copy is preserved.`);
 }
 
+async function readPages<T>(page: (start: number, end: number) => PromiseLike<{data:T[] | null; error:{message:string} | null}>): Promise<T[]> {
+  const rows: T[] = [];
+  const size = 250;
+  for (let offset = 0; ; offset += size) {
+    const {data, error} = await page(offset, offset + size - 1);
+    if (error) throw new Error(error.message);
+    rows.push(...(data ?? []));
+    if (!data || data.length < size) return rows;
+  }
+}
+
 export async function pullWorkspaceFromCloud(userId: string, workspaceId: string): Promise<{ pulledItems: number }> {
   const client = requireSupabase();
   const pendingIds = new Set(
@@ -413,28 +446,46 @@ export async function pullWorkspaceFromCloud(userId: string, workspaceId: string
       .map((q) => toCloudUuid(q.entityId)),
   );
 
-  const [
-    remoteItemsResult,
-    remoteColsResult,
-    remoteLinksResult,
-    remoteCapsResult,
-    remoteCardsResult,
-    remotePrefsResult,
-  ] = await Promise.all([
-    client.from('knowledge_items').select('*').eq('workspace_id', workspaceId),
-    client.from('collections').select('*').eq('workspace_id', workspaceId),
-    client.from('knowledge_links').select('*').eq('workspace_id', workspaceId),
-    client.from('context_capsules').select('*').eq('workspace_id', workspaceId),
-    client.from('flashcards').select('*').eq('workspace_id', workspaceId),
-    client.from('workspace_preferences').select('*').eq('workspace_id', workspaceId).maybeSingle(),
+  const [remoteItems, remoteCols, remoteLinks, remoteCaps, remoteCards, revisions, searches, templates, reviews, files, {data:remotePrefs}] = await Promise.all([
+    readPages((a,b) => client.from('knowledge_items').select('*').eq('workspace_id', workspaceId).order('id').range(a,b)),
+    readPages((a,b) => client.from('collections').select('*').eq('workspace_id', workspaceId).order('id').range(a,b)),
+    readPages((a,b) => client.from('knowledge_links').select('*').eq('workspace_id', workspaceId).order('id').range(a,b)),
+    readPages((a,b) => client.from('context_capsules').select('*').eq('workspace_id', workspaceId).order('id').range(a,b)),
+    readPages((a,b) => client.from('flashcards').select('*').eq('workspace_id', workspaceId).order('id').range(a,b)),
+    readPages((a,b) => client.from('item_revisions').select('*').eq('workspace_id', workspaceId).order('id').range(a,b)),
+    readPages((a,b) => client.from('saved_searches').select('*').eq('workspace_id', workspaceId).order('id').range(a,b)),
+    readPages((a,b) => client.from('custom_templates').select('*').eq('workspace_id', workspaceId).order('id').range(a,b)),
+    readPages((a,b) => client.from('review_logs').select('*').eq('workspace_id', workspaceId).order('id').range(a,b)),
+    readPages((a,b) => client.from('attachments').select('*').eq('workspace_id', workspaceId).order('id').range(a,b)),
+    client.from('workspace_preferences').select('*').eq('workspace_id', workspaceId).maybeSingle().throwOnError(),
   ]);
-
-  const results = [remoteItemsResult, remoteColsResult, remoteLinksResult, remoteCapsResult, remoteCardsResult, remotePrefsResult];
-  const failure = results.find(result => result.error);
-  if (failure?.error) throw new Error(failure.error.message);
-  const remoteItems = remoteItemsResult.data, remoteCols = remoteColsResult.data;
-  const remoteLinks = remoteLinksResult.data, remoteCaps = remoteCapsResult.data;
-  const remoteCards = remoteCardsResult.data, remotePrefs = remotePrefsResult.data;
+  const local = {skipQueue:true, scope:userId};
+  for (const r of revisions) if (!pendingIds.has(r.id)) {
+    await putRevision({id:r.id, itemId:r.item_id, title:r.title, content:r.content, summary:r.summary, createdAt:Date.parse(r.created_at)},local);
+  }
+  for (const r of reviews) if (!pendingIds.has(r.id)) {
+    await putReviewLog({id:r.id, cardId:r.card_id, rating:r.rating as ReviewLog['rating'], previousInterval:r.previous_interval,
+      newInterval:r.new_interval, reviewedAt:Date.parse(r.reviewed_at)},local);
+  }
+  for (const r of searches) if (!pendingIds.has(r.id)) {
+    if (r.deleted_at) await dexieDb.savedSearches.delete(makeScopedKey(userId,r.id));
+    else await putSavedSearch({id:r.id,name:r.name,query:r.query,createdAt:Date.parse(r.created_at)},local);
+  }
+  for (const r of templates) if (!pendingIds.has(r.id)) {
+    if (r.deleted_at) await dexieDb.templates.delete(makeScopedKey(userId,r.id));
+    else await putTemplate({id:r.id,name:r.name,description:r.description,workflow:r.workflow as KnowledgeTemplate['workflow'],
+      type:r.item_type,titlePrefix:r.title_prefix,content:r.content,tags:r.tags,category:r.category ?? undefined},local);
+  }
+  for (const r of files) if (!pendingIds.has(r.id)) {
+    const key = makeScopedKey(userId,r.id);
+    if (r.deleted_at) await dexieDb.attachments.delete(key);
+    else {
+      const existing = await dexieDb.attachments.get(key);
+      await putAttachment({id:r.id,itemId:r.item_id ?? undefined,name:r.name,mimeType:r.mime_type,size:r.size_bytes,
+        dataUrl:existing?.data.dataUrl ?? '',storagePath:r.storage_path,extractedText:r.extracted_text ?? undefined,
+        aiApproved:r.ai_approved,createdAt:Date.parse(r.created_at)},local);
+    }
+  }
 
   for (const col of remoteCols ?? []) {
     if (pendingIds.has(col.id)) continue;

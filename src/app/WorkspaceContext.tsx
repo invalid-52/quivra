@@ -211,9 +211,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [inspectorOpen, setInspectorOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1120 : true,
-  );
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
@@ -466,12 +464,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         hashParams.get('error_description') ||
         hashParams.get('error');
       if (oauthError) {
-        setAuthCallback({ active: true, processing: false, error: decodeURIComponent(oauthError.replace(/\+/g, ' ')) });
+        setAuthCallback({ active: true, processing: false, error: oauthError });
       }
     }
 
     const finalizeCallbackIfSucceeded = (session: Session | null) => {
-      if (!isCallbackRoute || !session?.user || !mounted) return;
+      if (!isCallbackRoute || window.location.pathname !== '/auth/callback' || !session?.user || !mounted) return;
+      if (new URLSearchParams(window.location.search).has('error') || new URLSearchParams(window.location.hash.slice(1)).has('error')) return;
       const returnDest = (sessionStorage.getItem('quivra-auth-return-dest') as DestinationId | null) || 'account';
       sessionStorage.removeItem('quivra-auth-return-dest');
       window.history.replaceState({}, '', '/');
@@ -610,6 +609,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const selectItem = useCallback((id: string | null, options?: { openInStudio?: boolean }) => {
     setSelectedItemId(id);
     if (id) {
+      if (!options?.openInStudio && window.innerWidth >= 1120) setInspectorOpen(true);
       const now = Date.now();
       setItems((prev) =>
         prev.map((item) => {
@@ -667,6 +667,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       reviewDate: partial.reviewDate,
       eventDate: partial.eventDate,
       pinned: Boolean(partial.pinned),
+      aiRestricted: Boolean(partial.aiRestricted),
       checklist: partial.checklist,
       incubator: partial.incubator,
       attachmentIds: partial.attachmentIds ?? [],

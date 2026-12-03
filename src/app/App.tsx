@@ -389,7 +389,7 @@ function QuivraShell() {
       </div>
 
       {/* Contextual Right Inspector */}
-      <RightInspector />
+      <RightInspector key={authUser?.id ?? 'guest'} />
 
       {/* Mobile Floating Quick Capture Button */}
       <button

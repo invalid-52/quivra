@@ -1,5 +1,6 @@
 const CACHE_NAME = 'quivra-atlas-shell-v2';
 const APP_SHELL_ASSETS = [
+  /* built shell assets */
   '/',
   '/index.html',
   '/manifest.webmanifest',
@@ -58,7 +59,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   event.respondWith(
-    caches.match(request).then((cached) => {
+    caches.open(CACHE_NAME).then(cache => cache.match(request, { ignoreVary: true })).then((cached) => {
       if (cached) return cached;
       return fetch(request).then((response) => {
         if (response.ok && (url.pathname.startsWith('/assets/') || url.pathname.endsWith('.js') || url.pathname.endsWith('.css') || url.pathname.endsWith('.woff2'))) {

@@ -1,4 +1,4 @@
-import { authenticateRequest, corsHeaders, jsonResponse, verifyWorkspaceAccess } from '../_shared/security.ts';
+import { authenticateRequest, serveWorkspaceFunction, jsonResponse, verifyWorkspaceAccess } from '../_shared/security.ts';
 
 interface RetrievalRequest {
   workspaceId: string;
@@ -8,10 +8,7 @@ interface RetrievalRequest {
   limit?: number;
 }
 
-Deno.serve(async (req: Request) => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
-  }
+serveWorkspaceFunction(async (req: Request) => {
   if (req.method !== 'POST') {
     return jsonResponse({ error: 'METHOD_NOT_ALLOWED' }, 405);
   }

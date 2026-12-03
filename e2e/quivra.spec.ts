@@ -1,6 +1,22 @@
 import { expect, test } from '@playwright/test';
 
 test.describe('QUIVRA — The Cognitive Atlas E2E Verification', () => {
+  test('recovers capture and library after a first-visit offline reload', async ({page}) => {
+    await page.goto('/');
+    await page.getByLabel('Capture content').waitFor();
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) {
+        await new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', resolve, {once:true}));
+      }
+    });
+    await page.context().setOffline(true);
+    await page.reload();
+    await page.getByLabel('Capture content').fill('Offline field notebook');
+    await page.locator('section[aria-label="Universal Capture Composer"] button.btn-primary').click();
+    await page.getByRole('button', {name:'Library',exact:true}).click();
+    await expect(page.getByRole('heading', {name:'Offline field notebook'})).toBeVisible();
+  });
   test('legacy migration, all knowledge types, persistence across reload, graph, theme, and zero console errors', async ({ page }) => {
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];

@@ -1,15 +1,36 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 
-export const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
+const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
+const origins = new Set([
+  'https://quivra-seven.vercel.app', 'http://localhost:5173', 'http://127.0.0.1:5173',
+  'http://127.0.0.1:4173', 'http://localhost:4173',
+]);
+
+export function serveWorkspaceFunction(handle: (request: Request) => Promise<Response>) {
+  Deno.serve(async request => {
+    const origin = request.headers.get('Origin');
+    if (origin && !origins.has(origin)) return jsonResponse({error:'ORIGIN_DENIED', message:'Origin is not authorized.'}, 403);
+    let response: Response;
+    try {
+      response = request.method === 'OPTIONS' ? new Response(null, {status:204}) : await handle(request);
+    } catch {
+      response = jsonResponse({error:'SERVICE_ERROR', message:'The workspace service could not complete this request.'}, 500);
+    }
+    for (const [key, value] of Object.entries(corsHeaders)) response.headers.set(key, value);
+    if (origin) response.headers.set('Access-Control-Allow-Origin', origin);
+    response.headers.set('Vary', 'Origin');
+    return response;
+  });
+}
+
 export function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(status >= 400 ? { ...(body as object), requestId: crypto.randomUUID() } : body), {
     status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
   });
 }
 
@@ -36,7 +57,7 @@ export async function authenticateRequest(req: Request) {
   });
 
   const { data: userData, error: userErr } = await supabase.auth.getUser(jwt);
-  if (userErr || !userData?.user) {
+  if (userErr || !userData?.user || userData.user.is_anonymous) {
     return { error: jsonResponse({ error: 'UNAUTHORIZED', message: 'Invalid or expired session token.' }, 401) };
   }
 

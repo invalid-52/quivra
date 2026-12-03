@@ -7,6 +7,8 @@
 
 ## Architecture Stack
 
+[Open QUIVRA](https://quivra-seven.vercel.app)
+
 - **Frontend**: React 19, TypeScript, Vite 5, Cognitive Atlas CSS Design Tokens
 - **Local-First Persistence**: IndexedDB via **Dexie.js** (`quivra-dexie-v2`) with account-isolated workspaces, durable sync queue, and non-destructive migration from legacy `second-brain-v1` `localStorage`
 - **Cloud Platform**: Supabase PostgreSQL (FTS + GIN/Trigram indexes + Row-Level Security), Supabase Auth, Private Supabase Storage (`quivra-vault` bucket), Supabase Realtime change triggers, and Supabase Edge Functions

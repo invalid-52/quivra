@@ -156,16 +156,16 @@ export function CognitiveLensView() {
     setStreaming(false);
   };
 
-  const handleSaveAsNote = async (msg: LensMessage) => {
+  const handleSaveAsNote = async (msg: LensMessage, type: 'note' | 'task' = 'note') => {
     const note = await createItem({
-      type: 'note',
+      type,
       title: `Lens ${currentModeDef.label}: ${msg.content.slice(0, 48).replace(/[#*\n]/g, '')}`,
       content: `${msg.content}\n\n---\n*Generated via QUIVRA Cognitive Lens (${msg.model ?? 'Groq'})*`,
       tags: ['cognitive-lens', mode],
       status: 'active',
     });
     selectItem(note.id, { openInStudio: true });
-    pushToast({ tone: 'success', message: 'Saved Cognitive Lens synthesis as a new Note.' });
+    pushToast({ tone: 'success', message: `Saved the answer as a ${type}.` });
   };
 
   const needsConsent = !preferences.ai.enabled || !preferences.ai.consentGranted;
@@ -368,8 +368,9 @@ export function CognitiveLensView() {
                   <span style={{ fontSize: '0.73rem', fontWeight: 600, color: msg.role === 'user' ? 'var(--accent-secondary)' : 'var(--accent-primary)' }}>
                     {msg.role === 'user' ? 'You' : `${preferences.ai.assistantName || 'QUIVRA Intelligence'} (${msg.model ?? preferences.ai.modelName})`}
                   </span>
-                  {msg.role === 'assistant' && msg.content && (
-                    <div style={{ display: 'flex', gap: 5 }}>
+                  {msg.role === 'user' && !streaming && <button type="button" className="btn btn-sm btn-ghost" onClick={() => setPrompt(msg.content)}>Edit and resend</button>}
+                  {msg.role === 'assistant' && msg.content && !streaming && (
+                    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                       <button
                         type="button"
                         className="btn btn-sm btn-ghost"
@@ -380,6 +381,7 @@ export function CognitiveLensView() {
                       <button type="button" className="btn btn-sm btn-ghost" onClick={() => void handleSaveAsNote(msg)}>
                         <FilePlus2 size={12} /> Save Note
                       </button>
+                      <button type="button" className="btn btn-sm btn-ghost" onClick={() => void handleSaveAsNote(msg, 'task')}>Save task</button>
                     </div>
                   )}
                 </div>
