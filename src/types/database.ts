@@ -69,6 +69,8 @@ export type Database = {
       }
       ai_conversations: {
         Row: {
+          pinned: boolean
+          archived: boolean
           context_item_ids: string[]
           created_at: string
           deleted_at: string | null
@@ -81,6 +83,8 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          pinned?: boolean
+          archived?: boolean
           context_item_ids?: string[]
           created_at?: string
           deleted_at?: string | null
@@ -92,6 +96,8 @@ export type Database = {
           workspace_id: string
         }
         Update: {
+          pinned?: boolean
+          archived?: boolean
           context_item_ids?: string[]
           created_at?: string
           deleted_at?: string | null

@@ -5,11 +5,12 @@
   "outputDirectory": "dist",
   "rewrites": [{ "source": "/((?!assets/|sw.js|manifest.webmanifest).*)", "destination": "/index.html" }],
   "headers": [
+    { "source": "/relay", "headers": [{ "key": "X-Robots-Tag", "value": "noindex, nofollow" }, { "key": "Cache-Control", "value": "no-store" }] },
     { "source": "/sw.js", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] },
     { "source": "/(.*)", "headers": [
       { "key": "X-Content-Type-Options", "value": "nosniff" },
       { "key": "X-Frame-Options", "value": "DENY" },
-      { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" }
+      { "key": "Referrer-Policy", "value": "no-referrer" }
     ] }
   ]
 }

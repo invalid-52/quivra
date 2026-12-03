@@ -1,3 +1,4 @@
+import {shareSnapshot} from '../features/relay/relay';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark, Command, CornerDownLeft, Search, Sparkles, X } from 'lucide-react';
 import { useWorkspace } from '../app/WorkspaceContext';
@@ -21,6 +22,7 @@ export function CommandPalette() {
     commandPaletteOpen,
     setCommandPaletteOpen,
     selectItem,
+    selectedItemId,
     setDestination,
     updatePreferences,
     saveSearchQuery,
@@ -58,6 +60,8 @@ export function CommandPalette() {
       { id: 'account', label: 'Open Account & Cloud Auth' },
       { id: 'settings', label: 'Open Settings & Backups' },
     ];
+    const selected=items.find(item=>item.id===selectedItemId);
+    const shareCommand:QuickCommand[] = selected?[{id:"relay_share",label:"Share selected knowledge via Relay",hint:"Preview snapshot",run:()=>{setCommandPaletteOpen(false);shareSnapshot(selected.title,[selected.content,selected.url].filter(Boolean).join("\n"));}}]:[];
     return dests.map((d) => ({
       id: `cmd_${d.id}`,
       label: d.label,
@@ -66,8 +70,8 @@ export function CommandPalette() {
         setDestination(d.id);
         setCommandPaletteOpen(false);
       },
-    }));
-  }, [setCommandPaletteOpen, setDestination]);
+    })).concat([["create","Create Relay"],["retrieve","Retrieve Relay"],["manage","Manage my Relays"]].map(([id,label])=>({id:"relay_"+id,label,hint:"Relay",run:()=>location.assign("/relay?"+id)}))).concat(shareCommand);
+  }, [setCommandPaletteOpen, setDestination,items,selectedItemId]);
 
   const results = useMemo(() => {
     if (!query.trim()) {

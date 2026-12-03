@@ -24,6 +24,7 @@
     "katex": "^0.19.1",
     "lucide-react": "^1.85.0",
     "marked": "^18.4.0",
+    "qrcode-generator": "^2.0.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
@@ -35,11 +36,13 @@
     "@types/katex": "^0.16.8",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^4.3.1",
+    "@vitejs/plugin-react": "^5.2.0",
     "fake-indexeddb": "^6.2.8",
     "jsdom": "^31.0.1",
+    "jsqr": "^1.4.0",
+    "pngjs": "^7.0.0",
     "typescript": "^7.0.2",
-    "vite": "^5.4.2",
-    "vitest": "^2.1.9"
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12"
   }
 }

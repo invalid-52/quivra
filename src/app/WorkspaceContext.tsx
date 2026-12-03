@@ -199,7 +199,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [destination, setCurrentDestination] = useState<DestinationId>(readDestination);
   const setDestination = useCallback((next: DestinationId) => {
     if (!DEFAULT_NAV_ORDER.includes(next)) return;
-    const path = next === 'today' ? '/' : '/' + next;
+    const path = '/' + next;
     if (window.location.pathname !== path) window.history.pushState({}, '', path);
     setCurrentDestination(next);
   }, []);

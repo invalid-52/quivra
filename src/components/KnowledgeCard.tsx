@@ -1,3 +1,4 @@
+import { shareSnapshot } from '../features/relay/relay';
 import React, { useState } from 'react';
 import {
   Check,
@@ -271,6 +272,7 @@ export function KnowledgeCard({
           >
             <Crosshair size={13} />
           </button>
+          <button className="icon-btn" title="Share via Relay" aria-label="Share via Relay" onClick={e=>{e.stopPropagation();shareSnapshot(item.title,[item.content,item.url].filter(Boolean).join("\n"));}}>↗</button>
           <button
             type="button"
             className="icon-btn"

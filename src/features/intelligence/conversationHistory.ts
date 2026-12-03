@@ -12,8 +12,8 @@ export interface LensMessage {
 
 export async function listConversations(workspaceId: string) {
   const {data, error} = await requireSupabase().from('ai_conversations')
-    .select('id,title,mode,context_item_ids').eq('workspace_id', workspaceId)
-    .is('deleted_at', null).order('updated_at', {ascending:false}).limit(80);
+    .select('id,title,mode,context_item_ids,pinned,archived').eq('workspace_id', workspaceId)
+    .is('deleted_at', null).order('pinned',{ascending:false}).order('updated_at', {ascending:false}).limit(200);
   if (error) throw error;
   return data;
 }
@@ -48,4 +48,9 @@ export async function saveConversationTurn(params: {
   }));
   const saved = await client.from('ai_messages').upsert(pair);
   if (saved.error) throw saved.error;
+}
+
+export async function organizeConversation(workspaceId:string,id:string,change:{title?:string;pinned?:boolean;archived?:boolean;deleted_at?:string}){
+  const {error}=await requireSupabase().from('ai_conversations').update(change).eq('workspace_id',workspaceId).eq('id',id).select('id').single();
+  if(error)throw error;
 }

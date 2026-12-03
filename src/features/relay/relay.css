@@ -1,0 +1,259 @@
+.relay-page {
+  height: 100dvh;
+  overflow: auto;
+  background: var(--bg-canvas, #101419);
+  color: var(--text-primary, #eee);
+  padding: 0 max(5vw, calc((100vw - 990px) / 2)) 32px;
+  font:
+    15px/1.55 Inter,
+    sans-serif;
+}
+.relay-page header,
+.relay-page nav,
+.relay-row,
+.relay-brand,
+.relay-page header > a,
+.relay-intro {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.relay-page header {
+  justify-content: space-between;
+  padding: 22px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.relay-brand {
+  font-weight: 750;
+  letter-spacing: 0.13em;
+}
+.relay-brand img {
+  width: 30px;
+}
+.relay-page a {
+  color: inherit;
+  text-underline-offset: 4px;
+}
+.relay-page header a {
+  text-decoration: none;
+}
+.relay-intro {
+  padding: clamp(26px, 5vh, 64px) 0;
+  gap: 22px;
+}
+.relay-intro > svg {
+  color: var(--accent-primary);
+}
+.relay-intro h1 {
+  font:
+    500 clamp(32px, 6vw, 64px)/1.1 Manrope,
+    sans-serif;
+  letter-spacing: -0.06em;
+  margin: 0;
+}
+.relay-intro p {
+  color: var(--text-secondary);
+  margin: 6px 0;
+}
+.relay-page nav {
+  border-bottom: 1px solid var(--border-subtle);
+  gap: 4px;
+}
+.relay-page button,
+.relay-page select,
+.relay-page input,
+.relay-page textarea {
+  font: inherit;
+  color: inherit;
+}
+.relay-page button {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  padding: 8px 13px;
+  cursor: pointer;
+}
+.relay-page button:disabled {
+  opacity: 0.53;
+  cursor: default;
+}
+.relay-page nav button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 12px;
+}
+.relay-page nav [aria-pressed='true'] {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+.relay-surface {
+  padding: 24px 0;
+  animation: relay-in 0.22s ease;
+}
+.relay-surface h2 {
+  font:
+    600 23px Manrope,
+    sans-serif;
+  letter-spacing: -0.035em;
+  margin: 0 0 16px;
+}
+.relay-surface label {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
+  font-weight: 550;
+}
+.relay-page input:not([type='checkbox']),
+.relay-page textarea,
+.relay-page select {
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  min-width: 0;
+  max-width: 100%;
+}
+.relay-page textarea {
+  width: 100%;
+  min-height: 150px;
+  resize: vertical;
+  margin: 10px 0;
+}
+.relay-page small,
+.relay-page footer {
+  color: var(--text-secondary);
+}
+.relay-page fieldset {
+  min-width: 0;
+  margin: 15px 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 14px;
+}
+.relay-page legend {
+  padding: 0 6px;
+}
+.relay-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(240px, 1fr);
+  gap: 28px;
+}
+.relay-access {
+  align-self: start;
+  padding: 20px;
+  background: var(--bg-elevated);
+  border-radius: 16px;
+}
+.relay-page label.relay-check {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.relay-page .relay-primary {
+  background: var(--text-primary);
+  color: var(--bg-canvas, #101419);
+  font-weight: 650;
+}
+.relay-row {
+  flex-wrap: wrap;
+}
+.relay-links {
+  display: grid;
+  gap: 6px;
+}
+.relay-page pre,
+.relay-page article,
+.relay-links {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 12px 0;
+}
+.relay-page details summary {
+  cursor: pointer;
+}
+.relay-code {
+  display: block;
+  font:
+    600 clamp(16px, 4vw, 29px) 'JetBrains Mono',
+    monospace !important;
+  letter-spacing: 0.07em;
+}
+.relay-result {
+  display: grid;
+  justify-items: start;
+  gap: 14px;
+  padding: 23px 0;
+  animation: relay-in 0.35s ease;
+}
+.relay-result img {
+  border-radius: 8px;
+}
+.relay-page footer {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 20px;
+  font-size: 12px;
+}
+.relay-page :focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+@keyframes relay-in {
+  from {
+    opacity: 0.3;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (max-width: 690px) {
+  .relay-columns {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .relay-page nav button {
+    font-size: 13px;
+    padding: 10px 7px;
+  }
+  .relay-page nav {
+    justify-content: space-between;
+  }
+  .relay-intro {
+    gap: 14px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .relay-surface,
+  .relay-result {
+    animation: none;
+  }
+}
+
+.relay-source {
+  display: flex;
+  align-items: stretch;
+  gap: 14px;
+  max-height: 420px;
+  overflow: auto;
+}
+.relay-source > pre:first-child {
+  user-select: none;
+  color: var(--text-muted);
+  flex: none;
+  border-right: 1px solid var(--border-subtle);
+  padding-right: 9px;
+}
+.relay-source .hljs-keyword,
+.relay-source .hljs-built_in {
+  color: var(--accent-secondary);
+}
+.relay-source .hljs-string,
+.relay-source .hljs-title {
+  color: var(--accent-primary);
+}

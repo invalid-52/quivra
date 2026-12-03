@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 test.describe('QUIVRA — The Cognitive Atlas E2E Verification', () => {
   test('recovers capture and library after a first-visit offline reload', async ({page}) => {
-    await page.goto('/');
+    await page.goto('/today');
     await page.getByLabel('Capture content').waitFor();
     await page.evaluate(async () => {
       await navigator.serviceWorker.ready;
@@ -49,7 +49,7 @@ test.describe('QUIVRA — The Cognitive Atlas E2E Verification', () => {
       }
     });
 
-    await page.goto('/');
+    await page.goto('/today');
     await expect(page.getByText('Crafted by RHLIVERSE')).toBeVisible();
 
     // Verify legacy migrated item appears in Library
@@ -166,7 +166,7 @@ test.describe('QUIVRA — The Cognitive Atlas E2E Verification', () => {
 
   test('responsive layout has zero horizontal overflow across all nine target widths', async ({ page }) => {
     const widths = [320, 375, 390, 430, 768, 1024, 1280, 1440, 1920];
-    await page.goto('/');
+    await page.goto('/today');
     await expect(page.getByText('Crafted by RHLIVERSE')).toBeVisible();
 
     for (const width of widths) {

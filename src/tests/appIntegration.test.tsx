@@ -5,7 +5,7 @@ import { resetDbConnectionForTest } from '../storage/db';
 
 describe('QUIVRA Full App Integration', () => {
   beforeEach(() => {
-    window.history.replaceState({}, '', '/');
+    window.history.replaceState({}, '', '/today');
     localStorage.clear();
     resetDbConnectionForTest();
   });

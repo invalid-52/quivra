@@ -48,6 +48,9 @@ import { AuthCallbackView } from '../features/authentication/AuthCallbackView';
 import { RightInspector } from '../components/RightInspector';
 import { CommandPalette } from '../components/CommandPalette';
 
+const RelayView = React.lazy(() => import('../features/relay/RelayView'));
+const Landing = React.lazy(() => import('../features/landing/Landing'));
+
 const DEST_META: Record<DestinationId, { labelKey?: keyof ReturnType<typeof useWorkspace>['preferences']['terminology']; fallback: string; icon: React.ReactNode }> = {
   today: { fallback: 'Today', icon: <Sun size={17} /> },
   capture: { fallback: 'Capture', icon: <Plus size={17} /> },
@@ -270,6 +273,7 @@ function QuivraShell() {
               </React.Fragment>
             );
           })}
+          <a className="rail-item" href="/relay"><Layers size={17}/> Relay</a>
         </nav>
 
         <div className="rail-footer">
@@ -382,7 +386,7 @@ function QuivraShell() {
 
         <footer className="quivra-footer">
           <span>
-            <strong>QUIVRA</strong> — Capture everything. Connect anything. Rediscover what matters.
+            <strong>QUIVRA</strong> — Your knowledge, beautifully connected.
           </span>
           <span>Crafted by RHLIVERSE</span>
         </footer>
@@ -456,9 +460,12 @@ function QuivraShell() {
 }
 
 export default function App() {
+  const [path,setPath]=useState(location.pathname);
+  useEffect(()=>{const update=()=>setPath(location.pathname);window.addEventListener('popstate',update);return()=>window.removeEventListener('popstate',update);},[]);
+  if(path==='/') return <React.Suspense fallback={null}><Landing/></React.Suspense>;
   return (
     <WorkspaceProvider>
-      <QuivraShell />
+      {path==='/relay'?<React.Suspense fallback={<p role="status">Opening Relay…</p>}><RelayView/></React.Suspense>:<QuivraShell />}
     </WorkspaceProvider>
   );
 }

@@ -1,3 +1,4 @@
+import {shareSnapshot} from '../relay/relay';
 import React, { useMemo, useState } from 'react';
 import { Copy, FolderPlus, Layers, Play, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useWorkspace } from '../../app/WorkspaceContext';
@@ -293,6 +294,7 @@ export function CollectionsView() {
                       >
                         <Play size={12} /> {isActive ? 'Active' : 'Open'}
                       </button>
+                      <button className="btn btn-sm" onClick={()=>shareSnapshot(cap.name,cap.description||cap.name)}>Share via Relay</button>
                       <button
                         type="button"
                         className="icon-btn"

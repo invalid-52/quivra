@@ -1,3 +1,4 @@
+import { shareSnapshot } from '../relay/relay';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bold,
@@ -458,6 +459,7 @@ export function ThoughtStudioView() {
           >
             <Save size={13} /> Checkpoint
           </button>
+          <button className="btn btn-sm" onClick={()=>shareSnapshot(titleDraft,window.getSelection()?.toString()||[contentDraft,urlDraft].filter(Boolean).join("\n"))}>Share via Relay</button>
           <button
             type="button"
             className="btn btn-sm"
