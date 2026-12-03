@@ -1,0 +1,358 @@
+import type {
+  Collection,
+  ContextCapsule,
+  Flashcard,
+  KnowledgeItem,
+  KnowledgeLink,
+} from '../types/quivra';
+
+export interface DemoWorkspacePayload {
+  collections: Collection[];
+  items: KnowledgeItem[];
+  links: KnowledgeLink[];
+  flashcards: Flashcard[];
+  capsules: ContextCapsule[];
+}
+
+export function createDemoWorkspace(): DemoWorkspacePayload {
+  const now = Date.now();
+  const day = 86_400_000;
+
+  const collections: Collection[] = [
+    {
+      id: 'col_atlas_arch',
+      name: 'Systems & Cartography',
+      description: 'Spatial interfaces, deterministic knowledge graphs, and resilient local-first storage.',
+      icon: 'compass',
+      color: '#69E6CF',
+      workflow: 'developer',
+      createdAt: now - 14 * day,
+      updatedAt: now - day,
+    },
+    {
+      id: 'col_research_ml',
+      name: 'Information Retrieval Lab',
+      description: 'TF-IDF ranking, explainable similarity, and human-in-the-loop memory systems.',
+      icon: 'microscope',
+      color: '#A3A2FF',
+      workflow: 'research',
+      createdAt: now - 12 * day,
+      updatedAt: now - 2 * day,
+    },
+    {
+      id: 'col_decision_log',
+      name: 'Architecture Decisions',
+      description: 'Key product & technical decisions with explicit reasoning and scheduled review.',
+      icon: 'scale',
+      color: '#E8BB75',
+      workflow: 'decision',
+      createdAt: now - 9 * day,
+      updatedAt: now - 3 * day,
+    },
+  ];
+
+  const items: KnowledgeItem[] = [
+    {
+      id: 'demo_item_1',
+      type: 'note',
+      title: 'Principles of Cognitive Cartography',
+      content: `Knowledge tools fail when they behave like passive filing cabinets. Human memory works through **associative trails** and spatial landmarks.\n\n### Core Tenets\n1. **Progressive disclosure**: Keep daily capture frictionless while allowing deep synthesis in [[Thought Studio Architecture]].\n2. **Explainable links**: Never present opaque similarity scores without telling the user *why* two thoughts connect.\n3. **Local sovereignty**: Data lives in IndexedDB with verifiable JSON & Markdown portability.\n\n$$\n\\text{Utility}(k) = \\text{Discoverability}(k) \\times \\text{Context}(k)\n$$`,
+      tags: ['cartography', 'knowledge-systems', 'architecture'],
+      collectionId: 'col_atlas_arch',
+      status: 'active',
+      priority: 'high',
+      category: 'Architecture',
+      pinned: true,
+      attachmentIds: [],
+      createdAt: now - 10 * day,
+      updatedAt: now - 1 * day,
+      accessedAt: now - 3_600_000,
+    },
+    {
+      id: 'demo_item_2',
+      type: 'idea',
+      title: 'Context Capsules for Instant Flow Restoration',
+      content: `Instead of duplicating notes into project folders, a **Context Capsule** references a curated constellation of notes, snippets, tasks, and links.\n\nOpening a capsule restores your working set in one click—ideal for exam prep, incident response, or architecture reviews.`,
+      tags: ['capsules', 'workflow', 'architecture'],
+      collectionId: 'col_atlas_arch',
+      status: 'active',
+      priority: 'high',
+      category: 'Strategy',
+      pinned: true,
+      attachmentIds: [],
+      incubator: {
+        stage: 'validate',
+        originalThought: 'Users lose 15 minutes re-opening tabs and notes every time they switch projects.',
+        problemStatement: 'Context switching destroys working memory across scattered notes and links.',
+        proposedSolution: 'Reference-based Context Capsules that bundle live items without duplication.',
+        evidence: 'Observed across developer, student, and research workflows.',
+        researchQuestions: 'How many items fit comfortably in a capsule sidebar? (Likely 5–12).',
+        constraints: 'Must stay synchronized when underlying items are edited or trashed.',
+        nextSteps: 'Add one-click capsule launch from the Today dashboard and top bar.',
+        evaluationCriteria: 'Restore project context in under 2 seconds.',
+      },
+      createdAt: now - 8 * day,
+      updatedAt: now - 2 * day,
+      accessedAt: now - 7_200_000,
+    },
+    {
+      id: 'demo_item_3',
+      type: 'snippet',
+      title: 'Deterministic TF-IDF Cosine Similarity',
+      language: 'ts',
+      content: `Use lightweight token normalization and inverse document frequency to suggest related notes locally with zero external API calls:\n\n\`\`\`ts
+export function cosineOverlap(a: Map<string, number>, b: Map<string, number>): number {
+  let dot = 0, normA = 0, normB = 0;
+  for (const [term, w] of a) {
+    normA += w * w;
+    if (b.has(term)) dot += w * (b.get(term) ?? 0);
+  }
+  for (const w of b.values()) normB += w * w;
+  return normA && normB ? dot / (Math.sqrt(normA) * Math.sqrt(normB)) : 0;
+}
+\`\`\``,
+      tags: ['typescript', 'synapse', 'information-retrieval'],
+      collectionId: 'col_research_ml',
+      status: 'active',
+      priority: 'medium',
+      category: 'Engineering',
+      pinned: false,
+      attachmentIds: [],
+      createdAt: now - 6 * day,
+      updatedAt: now - 3 * day,
+      accessedAt: now - 10_800_000,
+    },
+    {
+      id: 'demo_item_4',
+      type: 'reference',
+      title: 'Thought Studio Architecture',
+      content: `Design checklist for safe, reliable rich Markdown editing in browser-local workspaces:\n\n| Layer | Responsibility | Guarantee |\n| --- | --- | --- |\n| Parser | GFM + KaTeX math | No raw script execution |\n| Sanitizer | DOMPurify allowlist | Blocks XSS & unsafe URIs |\n| Persistence | IndexedDB + revision snapshots | Zero silent data loss |`,
+      tags: ['markdown', 'security', 'architecture'],
+      collectionId: 'col_atlas_arch',
+      status: 'active',
+      priority: 'high',
+      category: 'Engineering',
+      source: 'QUIVRA Internal Spec',
+      pinned: false,
+      attachmentIds: [],
+      createdAt: now - 5 * day,
+      updatedAt: now - 1 * day,
+      accessedAt: now - 18_000_000,
+    },
+    {
+      id: 'demo_item_5',
+      type: 'decision' as unknown as KnowledgeItem['type'],
+      title: 'ADR-001: IndexedDB Primary + Legacy Migration',
+      content: `## Decision\nAdopt IndexedDB (\`quivra-atlas-db\`) as primary store while preserving non-destructive migration from \`second-brain-v1\`.\n\n## Reasoning\n\`localStorage\` caps around 5 MB and blocks the main thread on large JSON serialization. IndexedDB scales cleanly past 5,000+ notes and binary attachments.`,
+      tags: ['adr', 'storage', 'architecture'],
+      collectionId: 'col_decision_log',
+      status: 'active',
+      priority: 'high',
+      category: 'Architecture',
+      reviewDate: new Date(now + 2 * day).toISOString().slice(0, 10),
+      pinned: false,
+      attachmentIds: [],
+      createdAt: now - 4 * day,
+      updatedAt: now - 4 * day,
+      accessedAt: now - 86_400_000,
+    },
+    {
+      id: 'demo_item_6',
+      type: 'task',
+      title: 'Weekly Atlas Review & Inbox Triage',
+      content: `Review newly captured items in Inbox, link emerging concepts in Cognitive Atlas, and schedule flashcards for active study topics.`,
+      tags: ['workflow', 'review'],
+      collectionId: 'col_atlas_arch',
+      status: 'inbox',
+      priority: 'medium',
+      category: 'Personal',
+      reviewDate: new Date(now + day).toISOString().slice(0, 10),
+      pinned: false,
+      checklist: [
+        { id: 'chk_1', text: 'Process unread Inbox captures', done: true },
+        { id: 'chk_2', text: 'Connect orphaned notes in Cognitive Atlas', done: false },
+        { id: 'chk_3', text: 'Export weekly JSON archive backup', done: false },
+      ],
+      attachmentIds: [],
+      createdAt: now - 2 * day,
+      updatedAt: now - day,
+      accessedAt: now - 36_000_000,
+    },
+    {
+      id: 'demo_item_7',
+      type: 'link',
+      title: 'IndexedDB API — MDN Web Docs Reference',
+      content: `Authoritative reference for transactional object stores, compound indexes, and quota management in modern browsers.`,
+      url: 'https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API',
+      tags: ['storage', 'web-platform', 'reference'],
+      collectionId: 'col_research_ml',
+      status: 'inbox',
+      priority: 'low',
+      category: 'Engineering',
+      pinned: false,
+      attachmentIds: [],
+      createdAt: now - day,
+      updatedAt: now - day,
+      accessedAt: now - day,
+    },
+    {
+      id: 'demo_item_8',
+      type: 'quote',
+      title: 'Vannevar Bush on Associative Trails',
+      content: `> "The human mind operates by association. With one item in its grasp, it snaps instantly to the next that is suggested by the association of thoughts."\n\n— *As We May Think* (1945)`,
+      tags: ['history', 'knowledge-systems', 'cartography'],
+      collectionId: 'col_research_ml',
+      status: 'active',
+      priority: 'medium',
+      source: 'The Atlantic, July 1945',
+      pinned: false,
+      attachmentIds: [],
+      createdAt: now - 20 * day,
+      updatedAt: now - 20 * day,
+      accessedAt: now - 19 * day,
+    },
+    {
+      id: 'demo_item_9',
+      type: 'question',
+      title: 'How should spaced review adapt for conceptual synthesis?',
+      content: `Traditional flashcards test isolated facts. What happens when we pair spaced recall intervals with **why-questions** that ask how two linked notes reinforce or contradict each other?`,
+      tags: ['recall', 'learning', 'synapse'],
+      collectionId: 'col_research_ml',
+      status: 'active',
+      priority: 'medium',
+      category: 'Research',
+      pinned: false,
+      attachmentIds: [],
+      createdAt: now - 7 * day,
+      updatedAt: now - 6 * day,
+      accessedAt: now - 5 * day,
+    },
+    {
+      id: 'demo_item_10',
+      type: 'journal',
+      title: 'Field Note: Designing Calm Luminosity',
+      content: `Replaced harsh neon borders with restrained topographic contours and deliberate semantic color roles: **Aurora Mint** for primary navigation & clarity, **Iris Violet** for graph connections, and **Amber** for pinned attention and active ideas.`,
+      tags: ['design-system', 'reflection', 'cartography'],
+      collectionId: 'col_atlas_arch',
+      status: 'active',
+      priority: 'low',
+      category: 'Strategy',
+      eventDate: new Date(now - 3 * day).toISOString().slice(0, 10),
+      pinned: false,
+      attachmentIds: [],
+      createdAt: now - 3 * day,
+      updatedAt: now - 3 * day,
+      accessedAt: now - 2 * day,
+    },
+  ];
+
+  // Normalize item 5 type to built-in 'journal' (decision journal) so type metadata stays consistent
+  items[4].type = 'journal';
+
+  const links: KnowledgeLink[] = [
+    {
+      id: 'lnk_1',
+      sourceId: 'demo_item_1',
+      targetId: 'demo_item_4',
+      relationType: 'references',
+      note: 'Editor safety architecture',
+      createdAt: now - 5 * day,
+    },
+    {
+      id: 'lnk_2',
+      sourceId: 'demo_item_1',
+      targetId: 'demo_item_2',
+      relationType: 'expands',
+      note: 'Applies spatial context to workflows',
+      createdAt: now - 4 * day,
+    },
+    {
+      id: 'lnk_3',
+      sourceId: 'demo_item_1',
+      targetId: 'demo_item_8',
+      relationType: 'inspired-by',
+      note: 'Historical root of associative trails',
+      createdAt: now - 4 * day,
+    },
+    {
+      id: 'lnk_4',
+      sourceId: 'demo_item_3',
+      targetId: 'demo_item_9',
+      relationType: 'supports',
+      note: 'Local similarity feeds conceptual review',
+      createdAt: now - 3 * day,
+    },
+    {
+      id: 'lnk_5',
+      sourceId: 'demo_item_5',
+      targetId: 'demo_item_7',
+      relationType: 'references',
+      createdAt: now - 2 * day,
+    },
+  ];
+
+  const flashcards: Flashcard[] = [
+    {
+      id: 'fc_1',
+      itemId: 'demo_item_1',
+      front: 'Why does QUIVRA show explicit reasoning alongside every Synapse suggestion?',
+      back: 'So statistical similarity is transparent and verifiable rather than presented as an opaque or fabricated proof of relation.',
+      deck: 'Systems & Cartography',
+      intervalDays: 1,
+      ease: 2.5,
+      repetitions: 1,
+      dueAt: now - 1000,
+      createdAt: now - 4 * day,
+    },
+    {
+      id: 'fc_2',
+      itemId: 'demo_item_5',
+      front: 'Why did QUIVRA migrate primary persistence from localStorage to IndexedDB?',
+      back: 'localStorage has a ~5 MB limit and blocks the main thread on JSON serialization; IndexedDB scales asynchronously to thousands of items and attachments while retaining legacy migration.',
+      deck: 'Architecture Decisions',
+      intervalDays: 3,
+      ease: 2.5,
+      repetitions: 2,
+      dueAt: now - 500,
+      createdAt: now - 3 * day,
+    },
+    {
+      id: 'fc_3',
+      itemId: 'demo_item_8',
+      front: 'What core cognitive mechanism did Vannevar Bush describe in "As We May Think" (1945)?',
+      back: 'Associative indexing / trails: moving from one thought directly to connected items via meaningful links rather than rigid hierarchical folders.',
+      deck: 'Information Retrieval Lab',
+      intervalDays: 6,
+      ease: 2.6,
+      repetitions: 3,
+      dueAt: now + 2 * day,
+      lastReviewedAt: now - 2 * day,
+      createdAt: now - 8 * day,
+    },
+  ];
+
+  const capsules: ContextCapsule[] = [
+    {
+      id: 'cap_arch_sprint',
+      name: 'Atlas Architecture Sprint',
+      description: 'Core design principles, editor security spec, and storage ADR in one active context.',
+      icon: 'compass',
+      color: '#69E6CF',
+      itemIds: ['demo_item_1', 'demo_item_2', 'demo_item_4', 'demo_item_5'],
+      createdAt: now - 4 * day,
+      updatedAt: now - day,
+    },
+    {
+      id: 'cap_ir_research',
+      name: 'Synapse & Recall Research',
+      description: 'Similarity algorithms, associative trails, and active learning questions.',
+      icon: 'sparkles',
+      color: '#A3A2FF',
+      itemIds: ['demo_item_3', 'demo_item_8', 'demo_item_9'],
+      createdAt: now - 3 * day,
+      updatedAt: now - day,
+    },
+  ];
+
+  return { collections, items, links, flashcards, capsules };
+}

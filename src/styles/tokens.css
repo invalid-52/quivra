@@ -1,0 +1,94 @@
+:root {
+  /* Cognitive Atlas Default Dark Palette */
+  --bg-canvas: #0C1119;
+  --bg-surface: #151F2B;
+  --bg-elevated: #1C2937;
+  --bg-subtle: #111A24;
+
+  --text-primary: #EAF0E9;
+  --text-secondary: #C1CED8;
+  --text-muted: #8FA4B7;
+
+  --accent-primary: #69E6CF;
+  --accent-secondary: #A3A2FF;
+  --accent-amber: #E8BB75;
+  --accent-coral: #F08080;
+  --accent-contrast: #081316;
+
+  --border-subtle: rgba(234, 240, 233, 0.09);
+  --border-strong: rgba(234, 240, 233, 0.18);
+  --glass-bg: rgba(12, 17, 25, 0.86);
+
+  --font-display: 'Manrope', 'Inter', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --radius-xl: 18px;
+  --radius-lg: 14px;
+  --radius-md: 10px;
+  --radius-sm: 7px;
+  --radius-pill: 999px;
+
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.22);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.32);
+  --shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.48);
+
+  --dur-micro: 160ms;
+  --dur-panel: 260ms;
+  --ease-atlas: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --rail-width: 244px;
+  --inspector-width: 320px;
+  --space-unit: 16px;
+  --font-base-size: 15px;
+}
+
+:root[data-font-family='editorial'] {
+  --font-display: 'Manrope', Georgia, serif;
+  --font-sans: 'Inter', system-ui, sans-serif;
+}
+
+:root[data-font-family='mono'] {
+  --font-display: 'JetBrains Mono', monospace;
+  --font-sans: 'JetBrains Mono', monospace;
+}
+
+:root[data-font-scale='sm'] {
+  --font-base-size: 14px;
+}
+:root[data-font-scale='md'] {
+  --font-base-size: 15px;
+}
+:root[data-font-scale='lg'] {
+  --font-base-size: 16.5px;
+}
+
+:root[data-density='compact'] {
+  --space-unit: 11px;
+}
+:root[data-density='balanced'] {
+  --space-unit: 16px;
+}
+:root[data-density='spacious'] {
+  --space-unit: 22px;
+}
+
+:root[data-motion='full'] {
+  --dur-micro: 200ms;
+  --dur-panel: 340ms;
+}
+:root[data-motion='subtle'] {
+  --dur-micro: 150ms;
+  --dur-panel: 240ms;
+}
+:root[data-motion='reduced'] {
+  --dur-micro: 0ms;
+  --dur-panel: 0ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-micro: 0ms !important;
+    --dur-panel: 0ms !important;
+  }
+}

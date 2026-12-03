@@ -1,0 +1,19 @@
+node_modules/
+dist/
+playwright-report/
+test-results/
+*.log
+.env
+.env.*
+!.env.example
+supabase/.env
+supabase/.env.*
+!supabase/.env.example
+quivra-assets/artwork/atlas-hero-original.png
+
+supabase/.temp/
+.vercel/
+.env*.local
+
+# Original design exports are duplicated in the published public/assets directory.
+/quivra-assets/

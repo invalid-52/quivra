@@ -1,0 +1,706 @@
+import type { RealtimeChannel, User } from '@supabase/supabase-js';
+import { requireSupabase, supabase } from '../../lib/supabase';
+import {
+  getAccountSyncMeta,
+  getSyncConflicts,
+  getSyncQueue,
+  loadWorkspaceSnapshot,
+  putCapsule,
+  putCollection,
+  putFlashcard,
+  putItem,
+  putLink,
+  putReviewLog,
+  putRevision,
+  savePreferences,
+  setAccountSyncMeta,
+} from '../../storage/db';
+import { dexieDb, makeScopedKey, type SyncConflictRecord, type SyncQueueEntry } from '../../storage/dexieDb';
+import type {
+  Collection,
+  ContextCapsule,
+  Flashcard,
+  ItemRevision,
+  KnowledgeItem,
+  KnowledgeLink,
+  WorkspacePreferences,
+  AttachmentRecord,
+  ReviewLog,
+  KnowledgeTemplate,
+  SavedSearch,
+} from '../../types/quivra';
+import type { Json } from '../../types/database';
+import { generateId, toCloudUuid } from '../../utils/ids';
+
+export interface SyncStatusReport {
+  syncedCount: number;
+  conflictsDetected: number;
+  errors: string[];
+  lastSyncedAt: number;
+}
+
+export async function ensureUserProfile(user: User): Promise<void> {
+  const client = requireSupabase();
+  const meta = (user.user_metadata ?? {}) as { full_name?: string; name?: string; display_name?: string };
+  const fallbackName =
+    meta.display_name ||
+    meta.full_name ||
+    meta.name ||
+    (user.email ? user.email.split('@')[0] : 'Atlas Explorer');
+
+  const { data: existing } = await client
+    .from('profiles')
+    .select('id')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  if (!existing) {
+    await client.from('profiles').upsert({
+      id: user.id,
+      display_name: String(fallbackName).slice(0, 120),
+    });
+  }
+}
+
+export async function ensureUserWorkspace(userId: string): Promise<string> {
+  const client = requireSupabase();
+  const { data: existing, error: selErr } = await client
+    .from('workspaces')
+    .select('id')
+    .eq('owner_id', userId)
+    .order('created_at', { ascending: true })
+    .limit(1)
+    .maybeSingle();
+
+  if (selErr) throw new Error(selErr.message);
+  if (existing?.id) return existing.id;
+
+  const { data: created, error: insErr } = await client
+    .from('workspaces')
+    .insert({ owner_id: userId, name: 'QUIVRA Atlas' })
+    .select('id')
+    .single();
+
+  if (insErr || !created) {
+    throw new Error(insErr?.message ?? 'Failed to initialize user workspace.');
+  }
+
+  await client.from('workspace_preferences').upsert({
+    workspace_id: created.id,
+    owner_id: userId,
+    preferences: {},
+    ai_preferences: {},
+  });
+
+  return created.id;
+}
+
+export async function flushSyncQueue(userId: string, workspaceId: string): Promise<SyncStatusReport> {
+  const client = requireSupabase();
+  const pending = (await getSyncQueue(userId)).filter(
+    (q) => q.status === 'pending' || q.status === 'error',
+  );
+
+  let syncedCount = 0;
+  let conflictsDetected = 0;
+  const errors: string[] = [];
+
+  for (const entry of pending) {
+    await dexieDb.syncQueue.update(entry.id, { status: 'syncing', updatedAt: Date.now() });
+    try {
+      const result = await pushSingleMutation(client, userId, workspaceId, entry);
+      if (result === 'conflict') {
+        conflictsDetected++;
+      } else {
+        await dexieDb.syncQueue.delete(entry.id);
+        syncedCount++;
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Sync mutation failed';
+      errors.push(`${entry.entityType}: ${message}`);
+      await dexieDb.syncQueue.update(entry.id, {
+        status: 'error',
+        errorMessage: message,
+        attempts: entry.attempts + 1,
+        updatedAt: Date.now(),
+      });
+    }
+  }
+
+  const now = Date.now();
+  await setAccountSyncMeta({
+    accountScope: userId,
+    workspaceId,
+    lastSyncedAt: now,
+    lastSyncError: errors[0],
+  });
+
+  return { syncedCount, conflictsDetected, errors, lastSyncedAt: now };
+}
+
+async function pushSingleMutation(
+  client: ReturnType<typeof requireSupabase>,
+  userId: string,
+  workspaceId: string,
+  entry: SyncQueueEntry,
+): Promise<'ok' | 'conflict'> {
+  const cloudId = toCloudUuid(entry.entityId);
+
+  // Record idempotency operation
+  await client.from('sync_operations').upsert(
+    {
+      workspace_id: workspaceId,
+      owner_id: userId,
+      entity_type: entry.entityType,
+      entity_id: cloudId,
+      operation: entry.operation,
+      client_mutation_id: entry.clientMutationId,
+      base_version: entry.baseVersion,
+      applied_version: entry.baseVersion + 1,
+    },
+    { onConflict: 'workspace_id,client_mutation_id' },
+  );
+
+  if (entry.entityType === 'item') {
+    if (entry.operation === 'delete') {
+      const { error } = await client
+        .from('knowledge_items')
+        .update({ deleted_at: new Date().toISOString(), version: entry.baseVersion + 1 })
+        .eq('id', cloudId)
+        .eq('workspace_id', workspaceId);
+      if (error) throw new Error(error.message);
+      return 'ok';
+    }
+
+    const item = entry.payload as KnowledgeItem;
+    const { data: remote } = await client
+      .from('knowledge_items')
+      .select('id, version, title, content, tags, status, priority, updated_at')
+      .eq('id', cloudId)
+      .eq('workspace_id', workspaceId)
+      .maybeSingle();
+
+    if (remote && remote.version > (entry.baseVersion ?? 1)) {
+      const conflict: SyncConflictRecord = {
+        id: generateId(),
+        accountScope: userId,
+        entityType: 'item',
+        entityId: item.id,
+        title: item.title,
+        localSnapshot: item,
+        remoteSnapshot: remote,
+        localVersion: entry.baseVersion,
+        remoteVersion: remote.version,
+        detectedAt: Date.now(),
+      };
+      await dexieDb.syncConflicts.put(conflict);
+      await dexieDb.syncQueue.update(entry.id, { status: 'conflict', updatedAt: Date.now() });
+      return 'conflict';
+    }
+
+    const nextVersion = (remote?.version ?? entry.baseVersion ?? 0) + 1;
+    const { error } = await client.from('knowledge_items').upsert({
+      id: cloudId,
+      workspace_id: workspaceId,
+      owner_id: userId,
+      collection_id: item.collectionId ? toCloudUuid(item.collectionId) : null,
+      type: item.type,
+      title: item.title,
+      content: item.content,
+      url: item.url ?? null,
+      unsafe_url_notice: item.unsafeUrlNotice ?? null,
+      language: item.language ?? null,
+      tags: item.tags,
+      status: item.status,
+      priority: item.priority,
+      category: item.category ?? null,
+      source: item.source ?? null,
+      review_date: item.reviewDate ?? null,
+      event_date: item.eventDate ?? null,
+      pinned: item.pinned,
+      ai_restricted: Boolean(item.aiRestricted),
+      checklist: (item.checklist ?? null) as unknown as Json,
+      incubator: (item.incubator ?? null) as unknown as Json,
+      custom_props: (item.customProps ?? null) as unknown as Json,
+      attachment_ids: (item.attachmentIds ?? []).map(toCloudUuid),
+      legacy_id: item.legacyId ?? null,
+      version: nextVersion,
+      created_at: new Date(item.createdAt).toISOString(),
+      updated_at: new Date(item.updatedAt).toISOString(),
+      accessed_at: new Date(item.accessedAt).toISOString(),
+      completed_at: item.completedAt ? new Date(item.completedAt).toISOString() : null,
+      trashed_at: item.trashedAt ? new Date(item.trashedAt).toISOString() : null,
+      deleted_at: item.deletedAt ? new Date(item.deletedAt).toISOString() : null,
+    });
+    if (error) throw new Error(error.message);
+
+    // Update local version after backend confirmation
+    await putItem({ ...item, version: nextVersion }, { skipQueue: true, scope: userId });
+    return 'ok';
+  }
+
+  if (entry.entityType === 'collection') {
+    if (entry.operation === 'delete') {
+      const { error } = await client
+        .from('collections')
+        .update({ deleted_at: new Date().toISOString() })
+        .eq('id', cloudId)
+        .eq('workspace_id', workspaceId);
+      if (error) throw new Error(error.message);
+      return 'ok';
+    }
+    const col = entry.payload as Collection;
+    const { error } = await client.from('collections').upsert({
+      id: cloudId,
+      workspace_id: workspaceId,
+      owner_id: userId,
+      parent_id: col.parentId ? toCloudUuid(col.parentId) : null,
+      name: col.name,
+      description: col.description,
+      icon: col.icon,
+      color: col.color,
+      workflow: col.workflow ?? null,
+      ai_excluded: Boolean(col.aiExcluded),
+      version: (col.version ?? 0) + 1,
+    });
+    if (error) throw new Error(error.message);
+    return 'ok';
+  }
+
+  if (entry.entityType === 'link') {
+    if (entry.operation === 'delete') {
+      const { error } = await client
+        .from('knowledge_links')
+        .update({ deleted_at: new Date().toISOString() })
+        .eq('id', cloudId)
+        .eq('workspace_id', workspaceId);
+      if (error) throw new Error(error.message);
+      return 'ok';
+    }
+    const lnk = entry.payload as KnowledgeLink;
+    const { error } = await client.from('knowledge_links').upsert({
+      id: cloudId,
+      workspace_id: workspaceId,
+      owner_id: userId,
+      source_id: toCloudUuid(lnk.sourceId),
+      target_id: toCloudUuid(lnk.targetId),
+      relation_type: lnk.relationType,
+      note: lnk.note ?? null,
+    });
+    if (error) throw new Error(error.message);
+    return 'ok';
+  }
+
+  if (entry.entityType === 'revision') {
+    const rev = entry.payload as ItemRevision;
+    const { error } = await client.from('item_revisions').upsert({
+      id: cloudId,
+      workspace_id: workspaceId,
+      owner_id: userId,
+      item_id: toCloudUuid(rev.itemId),
+      title: rev.title,
+      content: rev.content,
+      summary: rev.summary,
+    });
+    if (error) throw new Error(error.message);
+    return 'ok';
+  }
+
+  if (entry.entityType === 'capsule') {
+    if (entry.operation === 'delete') {
+      const { error } = await client
+        .from('context_capsules')
+        .update({ deleted_at: new Date().toISOString() })
+        .eq('id', cloudId)
+        .eq('workspace_id', workspaceId);
+      if (error) throw new Error(error.message);
+      return 'ok';
+    }
+    const cap = entry.payload as ContextCapsule;
+    const { error } = await client.from('context_capsules').upsert({
+      id: cloudId,
+      workspace_id: workspaceId,
+      owner_id: userId,
+      name: cap.name,
+      description: cap.description,
+      icon: cap.icon,
+      color: cap.color,
+      item_ids: cap.itemIds.map(toCloudUuid),
+    });
+    if (error) throw new Error(error.message);
+    return 'ok';
+  }
+
+  if (entry.entityType === 'flashcard') {
+    if (entry.operation === 'delete') {
+      const { error } = await client
+        .from('flashcards')
+        .update({ deleted_at: new Date().toISOString() })
+        .eq('id', cloudId)
+        .eq('workspace_id', workspaceId);
+      if (error) throw new Error(error.message);
+      return 'ok';
+    }
+    const fc = entry.payload as Flashcard;
+    const { error } = await client.from('flashcards').upsert({
+      id: cloudId,
+      workspace_id: workspaceId,
+      owner_id: userId,
+      item_id: fc.itemId ? toCloudUuid(fc.itemId) : null,
+      front: fc.front,
+      back: fc.back,
+      deck: fc.deck,
+      interval_days: fc.intervalDays,
+      ease: fc.ease,
+      repetitions: fc.repetitions,
+      due_at: new Date(fc.dueAt).toISOString(),
+      last_reviewed_at: fc.lastReviewedAt ? new Date(fc.lastReviewedAt).toISOString() : null,
+    });
+    if (error) throw new Error(error.message);
+    return 'ok';
+  }
+
+  if (entry.entityType === 'preferences') {
+    const prefs = entry.payload as WorkspacePreferences;
+    const { error } = await client.from('workspace_preferences').upsert({
+      workspace_id: workspaceId,
+      owner_id: userId,
+      preferences: prefs as unknown as NonNullable<Json>,
+      ai_preferences: prefs.ai as unknown as NonNullable<Json>,
+    });
+    if (error) throw new Error(error.message);
+    return 'ok';
+  }
+
+  const scope = {id:cloudId, workspace_id:workspaceId, owner_id:userId};
+  const deleted_at = entry.operation === 'delete' ? new Date().toISOString() : null;
+  if (entry.entityType === 'reviewLog') {
+    const log = entry.payload as ReviewLog;
+    await client.from('review_logs').upsert({...scope, card_id:toCloudUuid(log.cardId), rating:log.rating,
+      previous_interval:log.previousInterval, new_interval:log.newInterval, reviewed_at:new Date(log.reviewedAt).toISOString()}).throwOnError();
+    return 'ok';
+  }
+  if (entry.entityType === 'savedSearch') {
+    const saved = entry.payload as SavedSearch;
+    if (deleted_at) await client.from('saved_searches').update({deleted_at}).eq('workspace_id',workspaceId).eq('id',cloudId).throwOnError();
+    else await client.from('saved_searches').upsert({...scope, name:saved.name, query:saved.query, deleted_at}).throwOnError();
+    return 'ok';
+  }
+  if (entry.entityType === 'template') {
+    const template = entry.payload as KnowledgeTemplate;
+    if (deleted_at) await client.from('custom_templates').update({deleted_at}).eq('workspace_id',workspaceId).eq('id',cloudId).throwOnError();
+    else await client.from('custom_templates').upsert({...scope, name:template.name, description:template.description,
+      workflow:template.workflow, item_type:template.type, title_prefix:template.titlePrefix, content:template.content,
+      tags:template.tags, category:template.category, deleted_at}).throwOnError();
+    return 'ok';
+  }
+  if (entry.entityType === 'attachment') {
+    const file = entry.payload as AttachmentRecord;
+    if (deleted_at) await client.from('attachments').update({deleted_at}).eq('workspace_id',workspaceId).eq('id',cloudId).throwOnError();
+    else if (file.storagePath) await client.from('attachments').upsert({...scope, item_id:file.itemId ? toCloudUuid(file.itemId) : null,
+      name:file.name, mime_type:file.mimeType, size_bytes:file.size, storage_path:file.storagePath,
+      extracted_text:file.extractedText, ai_approved:!!file.aiApproved, deleted_at}).throwOnError();
+    else throw new Error('This file is saved on this device. Upload it to the vault to sync it.');
+    return 'ok';
+  }
+  throw new Error(`Cloud synchronization for ${entry.entityType} is pending. The local copy is preserved.`);
+}
+
+export async function pullWorkspaceFromCloud(userId: string, workspaceId: string): Promise<{ pulledItems: number }> {
+  const client = requireSupabase();
+  const pendingIds = new Set(
+    (await getSyncQueue(userId))
+      .map((q) => toCloudUuid(q.entityId)),
+  );
+
+  const [
+    remoteItemsResult,
+    remoteColsResult,
+    remoteLinksResult,
+    remoteCapsResult,
+    remoteCardsResult,
+    remotePrefsResult,
+  ] = await Promise.all([
+    client.from('knowledge_items').select('*').eq('workspace_id', workspaceId),
+    client.from('collections').select('*').eq('workspace_id', workspaceId),
+    client.from('knowledge_links').select('*').eq('workspace_id', workspaceId),
+    client.from('context_capsules').select('*').eq('workspace_id', workspaceId),
+    client.from('flashcards').select('*').eq('workspace_id', workspaceId),
+    client.from('workspace_preferences').select('*').eq('workspace_id', workspaceId).maybeSingle(),
+  ]);
+
+  const results = [remoteItemsResult, remoteColsResult, remoteLinksResult, remoteCapsResult, remoteCardsResult, remotePrefsResult];
+  const failure = results.find(result => result.error);
+  if (failure?.error) throw new Error(failure.error.message);
+  const remoteItems = remoteItemsResult.data, remoteCols = remoteColsResult.data;
+  const remoteLinks = remoteLinksResult.data, remoteCaps = remoteCapsResult.data;
+  const remoteCards = remoteCardsResult.data, remotePrefs = remotePrefsResult.data;
+
+  for (const col of remoteCols ?? []) {
+    if (pendingIds.has(col.id)) continue;
+    if (col.deleted_at) {
+      await dexieDb.collections.delete(makeScopedKey(userId, col.id));
+    } else {
+      await putCollection(
+        {
+          id: col.id,
+          name: col.name,
+          description: col.description,
+          icon: col.icon,
+          color: col.color,
+          workflow: col.workflow ?? undefined,
+          parentId: col.parent_id ?? undefined,
+          aiExcluded: col.ai_excluded,
+          version: col.version,
+          createdAt: Date.parse(col.created_at),
+          updatedAt: Date.parse(col.updated_at),
+        },
+        { skipQueue: true, scope: userId },
+      );
+    }
+  }
+
+  let pulledItems = 0;
+  for (const row of remoteItems ?? []) {
+    if (pendingIds.has(row.id)) continue;
+    if (row.deleted_at) {
+      await dexieDb.items.delete(makeScopedKey(userId, row.id));
+      continue;
+    }
+    await putItem(
+      {
+        id: row.id,
+        type: row.type,
+        title: row.title,
+        content: row.content,
+        url: row.url ?? undefined,
+        unsafeUrlNotice: row.unsafe_url_notice ?? undefined,
+        language: row.language ?? undefined,
+        tags: row.tags ?? [],
+        collectionId: row.collection_id ?? undefined,
+        status: row.status as KnowledgeItem['status'],
+        priority: row.priority as KnowledgeItem['priority'],
+        category: row.category ?? undefined,
+        source: row.source ?? undefined,
+        reviewDate: row.review_date ?? undefined,
+        eventDate: row.event_date ?? undefined,
+        pinned: row.pinned,
+        aiRestricted: row.ai_restricted,
+        version: row.version,
+        checklist: (row.checklist as unknown as KnowledgeItem['checklist']) ?? undefined,
+        incubator: (row.incubator as unknown as KnowledgeItem['incubator']) ?? undefined,
+        customProps: (row.custom_props as unknown as KnowledgeItem['customProps']) ?? undefined,
+        attachmentIds: row.attachment_ids ?? [],
+        legacyId: row.legacy_id ?? undefined,
+        createdAt: Date.parse(row.created_at),
+        updatedAt: Date.parse(row.updated_at),
+        accessedAt: Date.parse(row.accessed_at),
+        completedAt: row.completed_at ? Date.parse(row.completed_at) : undefined,
+        trashedAt: row.trashed_at ? Date.parse(row.trashed_at) : undefined,
+      },
+      { skipQueue: true, scope: userId },
+    );
+    pulledItems++;
+  }
+
+  for (const lnk of remoteLinks ?? []) {
+    if (pendingIds.has(lnk.id)) continue;
+    if (lnk.deleted_at) {
+      await dexieDb.links.delete(makeScopedKey(userId, lnk.id));
+    } else {
+      await putLink(
+        {
+          id: lnk.id,
+          sourceId: lnk.source_id,
+          targetId: lnk.target_id,
+          relationType: lnk.relation_type as KnowledgeLink['relationType'],
+          note: lnk.note ?? undefined,
+          createdAt: Date.parse(lnk.created_at),
+        },
+        { skipQueue: true, scope: userId },
+      );
+    }
+  }
+
+  for (const cap of remoteCaps ?? []) {
+    if (pendingIds.has(cap.id)) continue;
+    if (cap.deleted_at) {
+      await dexieDb.capsules.delete(makeScopedKey(userId, cap.id));
+    } else {
+      await putCapsule(
+        {
+          id: cap.id,
+          name: cap.name,
+          description: cap.description,
+          icon: cap.icon,
+          color: cap.color,
+          itemIds: cap.item_ids ?? [],
+          createdAt: Date.parse(cap.created_at),
+          updatedAt: Date.parse(cap.updated_at),
+        },
+        { skipQueue: true, scope: userId },
+      );
+    }
+  }
+
+  for (const card of remoteCards ?? []) {
+    if (pendingIds.has(card.id)) continue;
+    if (card.deleted_at) {
+      await dexieDb.flashcards.delete(makeScopedKey(userId, card.id));
+    } else {
+      await putFlashcard(
+        {
+          id: card.id,
+          itemId: card.item_id ?? undefined,
+          front: card.front,
+          back: card.back,
+          deck: card.deck,
+          intervalDays: card.interval_days,
+          ease: Number(card.ease),
+          repetitions: card.repetitions,
+          dueAt: Date.parse(card.due_at),
+          lastReviewedAt: card.last_reviewed_at ? Date.parse(card.last_reviewed_at) : undefined,
+          createdAt: Date.parse(card.created_at),
+        },
+        { skipQueue: true, scope: userId },
+      );
+    }
+  }
+
+  if (!pendingIds.has(toCloudUuid(userId)) && remotePrefs && typeof remotePrefs.preferences === 'object' && remotePrefs.preferences && Object.keys(remotePrefs.preferences).length > 0) {
+    const merged = remotePrefs.preferences as unknown as WorkspacePreferences;
+    await savePreferences(merged, { skipQueue: true, scope: userId });
+  }
+
+  const prevMeta = await getAccountSyncMeta(userId);
+  await setAccountSyncMeta({
+    ...prevMeta,
+    accountScope: userId,
+    workspaceId,
+    lastSyncedAt: Date.now(),
+  });
+
+  return { pulledItems };
+}
+
+export async function resolveConflictChoice(
+  userId: string,
+  workspaceId: string,
+  conflictId: string,
+  choice: 'keep-local' | 'keep-remote' | 'keep-both',
+): Promise<void> {
+  const conflicts = await getSyncConflicts(userId);
+  const conflict = conflicts.find((c) => c.id === conflictId);
+  if (!conflict) return;
+
+  const client = requireSupabase();
+  const localItem = conflict.localSnapshot as KnowledgeItem;
+  const remoteRow = conflict.remoteSnapshot as { version: number };
+
+  if (choice === 'keep-local') {
+    const bumped: KnowledgeItem = {
+      ...localItem,
+      version: remoteRow.version,
+      updatedAt: Date.now(),
+    };
+    await putItem(bumped, { skipQueue: true, scope: userId });
+    await dexieDb.syncQueue
+      .where('accountScope')
+      .equals(userId)
+      .filter((q) => q.entityId === conflict.entityId)
+      .delete();
+    await putItem(bumped, { skipQueue: false, scope: userId });
+    await flushSyncQueue(userId, workspaceId);
+  } else if (choice === 'keep-remote') {
+    await dexieDb.syncQueue
+      .where('accountScope')
+      .equals(userId)
+      .filter((q) => q.entityId === conflict.entityId)
+      .delete();
+    await pullWorkspaceFromCloud(userId, workspaceId);
+  } else {
+    // Keep both: duplicate local version as a brand-new item and accept remote for original
+    const copy: KnowledgeItem = {
+      ...localItem,
+      id: generateId(),
+      title: `${localItem.title} (Local Conflict Copy)`,
+      version: 1,
+      updatedAt: Date.now(),
+    };
+    await putItem(copy, { skipQueue: false, scope: userId });
+    await dexieDb.syncQueue
+      .where('accountScope')
+      .equals(userId)
+      .filter((q) => q.entityId === conflict.entityId)
+      .delete();
+    await pullWorkspaceFromCloud(userId, workspaceId);
+    await flushSyncQueue(userId, workspaceId);
+  }
+
+  await dexieDb.syncConflicts.delete(conflictId);
+  void client;
+}
+
+export async function migrateGuestDataToAccount(userId: string, workspaceId: string): Promise<number> {
+  const guestSnap = await loadWorkspaceSnapshot('guest');
+  if (
+    guestSnap.items.length === 0 &&
+    guestSnap.collections.length === 0 &&
+    guestSnap.flashcards.length === 0 &&
+    guestSnap.capsules.length === 0
+  ) {
+    return 0;
+  }
+
+  for (const col of guestSnap.collections) {
+    await putCollection(col, { skipQueue: false, scope: userId });
+  }
+  for (const item of guestSnap.items) {
+    await putItem(item, { skipQueue: false, scope: userId });
+  }
+  for (const lnk of guestSnap.links) {
+    await putLink(lnk, { skipQueue: false, scope: userId });
+  }
+  for (const rev of guestSnap.revisions) {
+    await putRevision(rev, { skipQueue: false, scope: userId });
+  }
+  for (const fc of guestSnap.flashcards) {
+    await putFlashcard(fc, { skipQueue: false, scope: userId });
+  }
+  for (const log of guestSnap.reviewLogs) {
+    await putReviewLog(log, { skipQueue: false, scope: userId });
+  }
+  for (const cap of guestSnap.capsules) {
+    await putCapsule(cap, { skipQueue: false, scope: userId });
+  }
+
+  await flushSyncQueue(userId, workspaceId);
+  return guestSnap.items.length;
+}
+
+export function subscribeWorkspaceRealtime(
+  workspaceId: string,
+  onRemoteChange: () => void,
+): RealtimeChannel | null {
+  if (!supabase) return null;
+  const channel = supabase
+    .channel(`quivra-ws-${workspaceId}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'knowledge_items', filter: `workspace_id=eq.${workspaceId}` },
+      onRemoteChange,
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'collections', filter: `workspace_id=eq.${workspaceId}` },
+      onRemoteChange,
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'knowledge_links', filter: `workspace_id=eq.${workspaceId}` },
+      onRemoteChange,
+    )
+    .subscribe();
+
+  return channel;
+}

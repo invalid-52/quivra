@@ -1,0 +1,13 @@
+project_id = "ikttbobddqjhuyslfoxl"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "storage"]
+max_rows = 1000
+
+[functions.quivra-ai]
+verify_jwt = false
+
+[functions.knowledge-retrieval]
+verify_jwt = false
