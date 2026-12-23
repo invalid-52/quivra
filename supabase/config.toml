@@ -7,8 +7,8 @@ schemas = ["public", "storage"]
 max_rows = 1000
 
 [auth]
-site_url = "https://quivra-seven.vercel.app"
-additional_redirect_urls = ["http://localhost:5173/auth/callback", "https://quivra-seven.vercel.app/auth/callback"]
+site_url = "https://quivraa.vercel.app"
+additional_redirect_urls = ["http://localhost:5173/auth/callback", "https://quivraa.vercel.app/auth/callback"]
 
 [functions.quivra-ai]
 verify_jwt = false

@@ -52,7 +52,7 @@ export function formatCode(value: string) {
   if (input.includes(':') || input.includes('#') || input.includes('/')) {
     try {
       const url = new URL(input);
-      if (![location.origin,'https://quivra-seven.vercel.app'].includes(url.origin) ||
+      if (![location.origin,'https://quivraa.vercel.app'].includes(url.origin) ||
           url.username || url.password || url.search || !/^\/relay\/?$/.test(url.pathname) ||
           !url.hash || /[\\\s]/.test(input)) return '';
       input = url.hash.slice(1);

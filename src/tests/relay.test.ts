@@ -38,7 +38,7 @@ describe('Relay content handling', () => {
   it('normalizes formatted and compact codes', () => {
     expect(formatCode(' qvr-abcd-2345-efgh ')).toBe('QVR-ABCD-2345-EFGH');
     expect(formatCode('abcd2345efgh')).toBe('QVR-ABCD-2345-EFGH');
-    expect(formatCode('https://quivra-seven.vercel.app/relay#qvr-abcd-2345-efgh')).toBe(
+    expect(formatCode('https://quivraa.vercel.app/relay#qvr-abcd-2345-efgh')).toBe(
       'QVR-ABCD-2345-EFGH',
     );
     expect(formatCode('qvrx2345efgh')).toBe('QVR-QVRX-2345-EFGH');
@@ -46,7 +46,7 @@ describe('Relay content handling', () => {
   it('rejects links outside the trusted Relay entry points', () => {
     const code = 'QVR-ABCD-2345-EFGH';
     expect(formatCode(location.origin + '/relay#' + code)).toBe(code);
-    for (const path of ['https://example.org/relay','https://u@quivra-seven.vercel.app/relay',
+    for (const path of ['https://example.org/relay','https://u@quivraa.vercel.app/relay',
       location.origin+'/other',location.origin+'/relay?q=1']) expect(formatCode(path+'#'+code)).toBe('');
   });
   it('supports typing a full code one character at a time and deleting it again', () => {
