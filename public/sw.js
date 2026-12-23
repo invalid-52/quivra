@@ -4,18 +4,18 @@ const APP_SHELL_ASSETS = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
-  '/assets/brand/favicon.svg',
+  '/assets/brand/quivra.svg',
+  '/assets/brand/quivra-reverse.svg',
+  '/assets/fonts/DMMono_400Regular.ttf',
+  '/assets/fonts/DMSans_400Regular.ttf',
+  '/assets/fonts/DMSans_700Bold.ttf',
+  '/assets/fonts/PlayfairDisplay_400Regular.ttf',
+  '/assets/fonts/PlayfairDisplay_400Regular_Italic.ttf',
   '/assets/brand/pwa-192.png',
   '/assets/brand/pwa-512.png',
-  '/assets/brand/quivra-mark.svg',
-  '/assets/brand/quivra-mark-light.svg',
-  '/assets/brand/quivra-lockup-dark.svg',
-  '/assets/brand/quivra-lockup-light.svg',
-  '/assets/backgrounds/atlas-grid.svg',
   '/assets/backgrounds/contours-dark.svg',
   '/assets/backgrounds/contours-light.svg',
-  '/assets/artwork/atlas-hero.webp',
-  '/assets/artwork/atlas-mobile.webp'
+  '/assets/art/ridge-960.webp'
 ];
 
 self.addEventListener('install', (event) => {

@@ -45,6 +45,8 @@ export type DestinationId =
   | 'account';
 
 export type ThemePresetId =
+  | 'daylight'
+  | 'midnight'
   | 'obsidian-atlas'
   | 'aurora-meridian'
   | 'ivory-archive'
@@ -265,6 +267,7 @@ export interface TerminologyMap {
   inbox: string;
   library: string;
   atlas: string;
+  assistant: string;
 }
 
 export interface AISettings {
@@ -288,6 +291,8 @@ export interface WorkspacePreferences {
   schemaVersion: number;
   workspaceName: string;
   welcomeMessage: string;
+  scene: 'tide' | 'ridge' | 'bloom';
+  editorWidth: 'narrow' | 'standard' | 'wide';
   themePreset: ThemePresetId;
   accentOverride?: string;
   fontFamily: FontFamilyChoice;

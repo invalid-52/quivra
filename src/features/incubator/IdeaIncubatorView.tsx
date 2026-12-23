@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowRight, FolderGit2, Lightbulb, Plus, Sparkles } from 'lucide-react';
 import { useWorkspace } from '../../app/WorkspaceContext';
 import type { IncubatorData, IncubatorStage } from '../../types/quivra';
-import { runQuivraAI } from '../../intelligence/quivraIntelligence';
+import { filterAuthorizedKnowledge, runQuivraAI } from '../../intelligence/quivraIntelligence';
 
 const STAGES: { id: IncubatorStage; label: string }[] = [
   { id: 'capture', label: 'Capture' },
@@ -57,7 +57,7 @@ function emptyIncubator(content: string): IncubatorData {
 }
 
 export function IdeaIncubatorView() {
-  const { items, preferences, workspaceId, createItem, updateItem, promoteIdeaToCollection, selectItem, pushToast } = useWorkspace();
+  const { items, collections, preferences, workspaceId, createItem, updateItem, promoteIdeaToCollection, selectItem, pushToast } = useWorkspace();
   const [viewMode, setViewMode] = useState<'board' | 'detail'>('board');
   const [newIdeaTitle, setNewIdeaTitle] = useState('');
   const [selectedTemplateIdx, setSelectedTemplateIdx] = useState(0);
@@ -115,7 +115,7 @@ export function IdeaIncubatorView() {
             Idea Incubator ({ideas.length})
           </h2>
           <p style={{ fontSize: '0.86rem', color: 'var(--text-muted)' }}>
-            Evolve raw sparks through structured validation and promote mature concepts into full Collections.
+            Test an idea, collect evidence and turn it into a project.
           </p>
         </div>
 
@@ -239,6 +239,10 @@ export function IdeaIncubatorView() {
                   className="btn btn-sm"
                   disabled={aiEvolving}
                   onClick={async () => {
+                    if (!filterAuthorizedKnowledge([activeIdea], collections).length) {
+                      pushToast({tone:'warning',message:'This idea is excluded from AI.'});
+                      return;
+                    }
                     setAiEvolving(true);
                     const res = await runQuivraAI({
                       settings: preferences.ai,

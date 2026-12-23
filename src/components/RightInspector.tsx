@@ -141,7 +141,7 @@ export function RightInspector() {
       {!item ? (
         <div className="inspector-body" style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
           <img
-            src="/assets/illustrations/first-connection.svg"
+            className="paper-empty" src="/assets/art/bloom-960.webp"
             alt=""
             style={{ width: '100%', maxWidth: 200, margin: '8px auto', display: 'block', opacity: 0.9 }}
           />

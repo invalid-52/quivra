@@ -23,7 +23,7 @@ describe('QUIVRA Full App Integration', () => {
     // Capture a new note from Today quick composer
     const composer = screen.getByLabelText('Universal Capture Composer');
     fireEvent.change(captureBox, { target: { value: 'Verify end-to-end QUIVRA capture #qa' } });
-    fireEvent.click(within(composer).getByRole('button', { name: /Capture/i }));
+    fireEvent.click(within(composer).getByRole('button', { name: /^Save$/i }));
 
     await waitFor(() => {
       expect(screen.getByText(/Captured Note/i)).toBeInTheDocument();
@@ -41,7 +41,7 @@ describe('QUIVRA Full App Integration', () => {
       expect(screen.getByText(/Moved "Verify end-to-end QUIVRA capture" to Trash/i)).toBeInTheDocument();
     });
 
-    // Navigate to Settings and restore from Trash
+    fireEvent.click(screen.getByRole('button', { name: 'More tools' }));
     fireEvent.click(screen.getByRole('button', { name: /^Settings$/i }));
     await waitFor(() => {
       expect(screen.getByText('Trash Bin (1)')).toBeInTheDocument();

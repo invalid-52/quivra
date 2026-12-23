@@ -1,655 +1,368 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Compass,
-  Link2,
-  List,
-  Maximize2,
-  Minimize2,
-  Plus,
-  RotateCcw,
-  Search,
-  Trash2,
-  ZoomIn,
-  ZoomOut,
+  ArrowUpRight, Bookmark, ChevronDown, Link2, List, Maximize2, Minimize2, Network, Plus,
+  Route, Search, SlidersHorizontal, Trash2, X,
 } from 'lucide-react';
 import { useWorkspace } from '../../app/WorkspaceContext';
-import { buildKnowledgeGraph, type AtlasPerspective, type GraphNode } from './graphLayout';
 import type { RelationType } from '../../types/quivra';
+import { resolveTypeMeta } from '../../utils/defaults';
+import { availableSource, clearPlace, pendingPlace, savePlace } from '../threads/threadState';
+import { buildKnowledgeGraph, type AtlasPerspective, type GraphEdge, type GraphNode } from './graphLayout';
+import { MapSheet } from './MapSheet';
+import { findTrail } from './trail';
+import './atlas.css';
 
-function renderNodeGlyph(node: GraphNode, highlighted: boolean, selected: boolean) {
-  const r = node.radius;
-  const stroke = selected ? '#FFFFFF' : highlighted ? '#69E6CF' : 'rgba(12,17,25,0.85)';
-  const strokeWidth = selected ? 2.6 : highlighted ? 2 : 1.4;
+const relations: RelationType[] = ['relates-to', 'supports', 'contradicts', 'expands', 'implements', 'references', 'inspired-by'];
+const projections: AtlasPerspective[] = ['constellation', 'cluster', 'orbit', 'hierarchy'];
 
-  if (node.shape === 'diamond') {
-    const pts = `0,${-r} ${r},0 0,${r} ${-r},0`;
-    return <polygon points={pts} fill={node.color} stroke={stroke} strokeWidth={strokeWidth} />;
-  }
-  if (node.shape === 'square' || node.shape === 'rect') {
-    return <rect x={-r} y={-r} width={r * 2} height={r * 2} rx={3} fill={node.color} stroke={stroke} strokeWidth={strokeWidth} />;
-  }
-  if (node.shape === 'triangle') {
-    const pts = `0,${-r} ${r * 0.95},${r * 0.85} ${-r * 0.95},${r * 0.85}`;
-    return <polygon points={pts} fill={node.color} stroke={stroke} strokeWidth={strokeWidth} />;
-  }
-  if (node.shape === 'hexagon' || node.shape === 'octagon') {
-    const pts = Array.from({ length: 6 }, (_, i) => {
-      const a = (i * Math.PI) / 3 - Math.PI / 6;
-      return `${Math.cos(a) * r},${Math.sin(a) * r}`;
-    }).join(' ');
-    return <polygon points={pts} fill={node.color} stroke={stroke} strokeWidth={strokeWidth} />;
-  }
-  return <circle r={r} fill={node.color} stroke={stroke} strokeWidth={strokeWidth} />;
+function relation(edge: GraphEdge, byId: Map<string, GraphNode>) {
+  const source = byId.get(edge.source)?.label;
+  const target = byId.get(edge.target)?.label;
+  if (edge.kind === 'suggested') return 'Suggested · ' + edge.reason;
+  const label = edge.label === 'inspired-by' ? 'is inspired by' : edge.label.replaceAll('-', ' ');
+  return source + ' ' + label + ' ' + target + (edge.reason ? ' · ' + edge.reason : '');
 }
 
 export function CognitiveAtlasView() {
   const {
-    items,
-    collections,
-    links,
-    preferences,
-    selectedItemId,
-    selectItem,
-    createLink,
-    deleteLink,
-    pushToast,
+    items, collections, links, preferences, selectedItemId, selectItem, createLink, deleteLink,
+    createCapsule, pushToast, authUser, tTerm, setDestination,
   } = useWorkspace();
-
-  const [perspective, setPerspective] = useState<AtlasPerspective>('constellation');
-  const [accessibleListMode, setAccessibleListMode] = useState(false);
+  const owner = authUser?.id ?? 'guest';
+  const [resume] = useState(() => pendingPlace(owner, 'atlas'));
+  const entry = resume?.place.view === 'atlas' && resume.owner === owner ? resume.place : null;
+  const initial = entry ? resume!.itemIds : [];
+  const [limited, setLimited] = useState(!!entry);
+  const [perspective, setPerspective] = useState<AtlasPerspective>(entry?.perspective ?? 'constellation');
+  const [directory, setDirectory] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [filters, setFilters] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
   const [collectionFilter, setCollectionFilter] = useState('all');
   const [afterDate, setAfterDate] = useState('');
   const [depth, setDepth] = useState<1 | 2>(1);
   const [maxNodes, setMaxNodes] = useState(90);
-  const [includeSuggested, setIncludeSuggested] = useState(true);
+  const [showSuggestions, setShowSuggestions] = useState(true);
+  const [focusItemId, setFocus] = useState<string | null>(initial[0] ?? selectedItemId);
+  const [selected, setSelected] = useState<string | null>(initial[0] ?? selectedItemId);
+  const [target, setTarget] = useState('');
+  const [kind, setKind] = useState<RelationType>('relates-to');
+  const [from, setFrom] = useState(initial[0] ?? '');
+  const [to, setTo] = useState(initial.at(-1) ?? '');
+  const [finding, setFinding] = useState(!!entry);
+  const [searched, setSearched] = useState(initial.length > 1);
+  const [suggestions, setSuggestions] = useState(entry?.suggestions ?? false);
+  const [membership, setMembership] = useState(entry?.membership ?? false);
+  const [busy, setBusy] = useState(false);
+  const [name, setName] = useState('');
+  const [next, setNext] = useState('');
+  const [saveIds, setSaveIds] = useState<string[]>([]);
+  const [saveError, setSaveError] = useState('');
+  const dialog = useRef<HTMLDialogElement>(null);
+  const container = useRef<HTMLElement>(null);
 
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [dragging, setDragging] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  useEffect(() => { if (resume) clearPlace(resume); }, [resume]);
+  useEffect(() => {
+    if (!fullscreen) return;
+    const stop = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !dialog.current?.open) setFullscreen(false);
+    };
+    window.addEventListener('keydown', stop);
+    return () => window.removeEventListener('keydown', stop);
+  }, [fullscreen]);
 
-  const [connectTargetId, setConnectTargetId] = useState('');
-  const [connectRelation, setConnectRelation] = useState<RelationType>('relates-to');
+  const scopedItems = useMemo(() => {
+    if (!limited || !resume || resume.owner !== owner) return items;
+    const included = new Set(resume.itemIds);
+    return items.filter(i => included.has(i.id));
+  }, [limited, items, owner, resume]);
+  const graph = useMemo(() => buildKnowledgeGraph(scopedItems, collections, links, preferences, {
+    perspective, focusItemId, typeFilter, collectionFilter, afterDate, depth, maxNodes,
+    includeSuggested: showSuggestions || suggestions, includeMembership: membership, searchQuery,
+  }), [scopedItems, collections, links, preferences, perspective, focusItemId, typeFilter, collectionFilter,
+    afterDate, depth, maxNodes, showSuggestions, suggestions, membership, searchQuery]);
+  const byId = useMemo(() => new Map(graph.nodes.map(n => [n.id, n])), [graph]);
+  const notes = useMemo(() => graph.nodes.filter(n => n.kind === 'item'), [graph]);
+  const active = (selected ? byId.get(selected) : null) ?? notes[0];
+  const connected = graph.edges.filter(e => e.source === active?.id || e.target === active?.id);
+  const result = useMemo(() => searched ? findTrail(graph.nodes, graph.edges, from, to,
+    {membership, suggestions}) : null, [searched, graph, from, to, membership, suggestions]);
+  const ids = result ? [from, ...result.map(s => s.to)].filter(id => byId.get(id)?.kind === 'item') : [];
+  const canBroaden = limited || !!searchQuery || typeFilter !== 'all' || collectionFilter !== 'all' ||
+    !!afterDate || perspective === 'orbit' || graph.totalCandidates > notes.length;
+  const types = useMemo(() => Array.from(new Set(items.filter(availableSource).map(item => item.type))), [items]);
+  const lens = tTerm('atlas');
 
-  const graph = useMemo(
-    () =>
-      buildKnowledgeGraph(items, collections, links, preferences, {
-        perspective,
-        focusItemId: selectedItemId,
-        typeFilter,
-        collectionFilter,
-        afterDate: afterDate || undefined,
-        depth,
-        maxNodes,
-        includeSuggested,
-        searchQuery,
-      }),
-    [items, collections, links, preferences, perspective, selectedItemId, typeFilter, collectionFilter, afterDate, depth, maxNodes, includeSuggested, searchQuery],
-  );
+  function focus(id: string) {
+    setSelected(id);
+    setTarget('');
+  }
 
-  const nodeById = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n])), [graph.nodes]);
+  function orbit(id: string) {
+    focus(id);
+    setFocus(id);
+    setPerspective('orbit');
+  }
 
-  const activeNode = selectedItemId ? nodeById.get(selectedItemId) : graph.nodes[0];
-  const queryLower = searchQuery.trim().toLowerCase();
+  function broaden() {
+    setLimited(false);
+    setSearchQuery('');
+    setTypeFilter('all');
+    setCollectionFilter('all');
+    setAfterDate('');
+    setMaxNodes(300);
+    setPerspective('constellation');
+  }
 
-  const connectedEdges = useMemo(() => {
-    if (!activeNode) return [];
-    return graph.edges.filter((e) => e.source === activeNode.id || e.target === activeNode.id);
-  }, [activeNode, graph.edges]);
+  function choosePath() {
+    if (!finding) {
+      setFrom(active?.kind === 'item' ? active.id : notes[0]?.id ?? '');
+      setTo('');
+      setSearched(false);
+    }
+    setFinding(!finding);
+  }
 
-  const handleResetView = () => {
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
-  };
+  function save(choices: string[]) {
+    setName((choices.length > 1 ? 'Trail' : 'Atlas') + ' · ' + new Date().toLocaleDateString());
+    setNext('');
+    setSaveError('');
+    setSaveIds(choices);
+    dialog.current?.showModal();
+  }
 
-  const handleConnect = async () => {
-    if (!activeNode || activeNode.kind !== 'item' || !connectTargetId) return;
-    await createLink(activeNode.id, connectTargetId, connectRelation);
-    setConnectTargetId('');
-    pushToast({ tone: 'success', message: 'Added explicit connection in Cognitive Atlas.' });
-  };
+  async function saveCapsule() {
+    if (busy || !name.trim()) return;
+    if (!saveIds.length || saveIds.some(id => !byId.get(id)?.item)) {
+      setSaveError('Source unavailable. Review your selection and try again.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const cap = await createCapsule({name, description: '', itemIds: saveIds, color: '#b7391e', icon: 'route'});
+      const saved = savePlace(owner, cap.id, {view: 'atlas', perspective, membership, suggestions, next: next.trim()});
+      dialog.current?.close();
+      pushToast(saved ? {tone: 'success', message: 'Saved to Context Capsules. Resume from Today.'}
+        : {tone: 'warning', message: 'Capsule saved. This device could not save your view or next step.'});
+    } catch { setSaveError('Unable to save. Check your device storage.'); }
+    finally { setBusy(false); }
+  }
 
+  async function connect(otherId: string, type: RelationType, note?: string) {
+    if (busy || !active?.item || !byId.get(otherId)?.item || active.id === otherId) return;
+    if (connected.some(e => e.kind === 'explicit' && [e.source, e.target].includes(otherId))) {
+      pushToast({tone: 'info', message: 'These notes are already connected.'});
+      return;
+    }
+    setBusy(true);
+    try {
+      await createLink(active.id, otherId, type, note);
+      setTarget('');
+      pushToast({tone: 'success', message: 'Connection saved.'});
+    } catch { pushToast({tone: 'error', message: 'Could not save the connection.'}); }
+    finally { setBusy(false); }
+  }
+
+  const options = notes.map(n => <option key={n.id} value={n.id}>{n.label}</option>);
+  const mapTitle = lens === 'Atlas' ? 'Knowledge Atlas' : lens;
   return (
-    <div
-      style={
-        fullscreen
-          ? {
-              position: 'fixed',
-              inset: 0,
-              zIndex: 55,
-              background: 'var(--bg-canvas)',
-              padding: 16,
-              overflowY: 'auto',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 12,
-            }
-          : { display: 'flex', flexDirection: 'column', gap: 14 }
-      }
-    >
-      {/* Controls Bar */}
-      <div className="atlas-card" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-        <div>
-          <h2 style={{ fontSize: '1.25rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Compass size={19} color="var(--accent-primary)" />
-            Cognitive Atlas
-          </h2>
-          <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-            Showing {graph.nodes.length} of {graph.totalCandidates} nodes · {graph.edges.length} connections
-          </p>
+    <section className={'paper-atlas' + (fullscreen ? ' atlas-full' : '')} ref={container}>
+      <header>
+        <div className="map-tools">
+          <span className="map-kicker">{notes.length} of {graph.totalCandidates} visible · {graph.edges.length} connections</span>
+          <div className="map-controls">
+            <button type="button" className="btn btn-sm" aria-expanded={filters} onClick={() => setFilters(!filters)}><SlidersHorizontal size={14}/> Filters</button>
+            <button type="button" className="btn btn-sm" aria-pressed={directory} onClick={() => setDirectory(!directory)}><List size={15}/> Accessible List</button>
+            <button type="button" className="icon-btn" aria-label={fullscreen ? 'Exit full-screen graph' : 'Full-screen graph'}
+              onClick={() => setFullscreen(!fullscreen)}>{fullscreen ? <Minimize2 size={16}/> : <Maximize2 size={16}/>}</button>
+          </div>
         </div>
+        <h2>{mapTitle}<span aria-hidden="true">.</span></h2>
+        <p>Select a point to see its neighbors, or trace a path between two notes.</p>
+      </header>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-          {(['constellation', 'cluster', 'orbit', 'hierarchy'] as AtlasPerspective[]).map((p) => (
-            <button
-              key={p}
-              type="button"
-              className={`pill pill-btn${perspective === p ? ' active' : ''}`}
-              style={{ textTransform: 'capitalize' }}
-              onClick={() => setPerspective(p)}
-            >
-              {p}
-            </button>
-          ))}
-          <button
-            type="button"
-            className={`pill pill-btn${accessibleListMode ? ' active' : ''}`}
-            onClick={() => setAccessibleListMode((v) => !v)}
-          >
-            <List size={12} /> Accessible List
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            style={{ width: 32, height: 32 }}
-            onClick={() => setFullscreen((f) => !f)}
-            aria-label={fullscreen ? 'Exit full-screen graph' : 'Full-screen graph'}
-          >
-            {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-          </button>
+      <div className="map-tools">
+        <div className="map-controls">
+          {projections.map(p => <button type="button" key={p} className={'pill pill-btn' + (perspective === p ? ' active' : '')}
+            aria-pressed={perspective === p}
+            onClick={() => p === 'orbit' && active?.item ? orbit(active.id) : setPerspective(p)}>
+            {p[0].toUpperCase() + p.slice(1)}
+          </button>)}
         </div>
+        <button type="button" className="btn btn-primary btn-sm" aria-expanded={finding} onClick={choosePath}>
+          <Route size={16}/> {finding ? 'Close path finder' : 'Find a path'}
+        </button>
       </div>
 
-      {/* Filters Bar */}
-      <div className="atlas-card" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-        <div style={{ position: 'relative', flex: '1 1 180px' }}>
-          <Search size={14} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--text-muted)' }} />
-          <input
-            type="text"
-            className="input"
-            style={{ paddingLeft: 30, fontSize: '0.82rem' }}
-            placeholder="Highlight node in graph…"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            aria-label="Highlight graph nodes"
-          />
-        </div>
-
-        <select className="select" style={{ width: 'auto', fontSize: '0.8rem' }} value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} aria-label="Filter graph by type">
-          <option value="all">All Types</option>
-          <option value="note">Notes</option>
-          <option value="idea">Ideas</option>
-          <option value="link">Links</option>
-          <option value="snippet">Snippets</option>
-          <option value="task">Tasks</option>
-          <option value="reference">References</option>
-          <option value="journal">Journal</option>
-        </select>
-
-        <select className="select" style={{ width: 'auto', fontSize: '0.8rem' }} value={collectionFilter} onChange={(e) => setCollectionFilter(e.target.value)} aria-label="Filter graph by collection">
-          <option value="all">All Collections</option>
-          {collections.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-
-        <input
-          type="date"
-          className="input"
-          style={{ width: 'auto', fontSize: '0.78rem' }}
-          value={afterDate}
-          onChange={(e) => setAfterDate(e.target.value)}
-          aria-label="Created after date"
-          title="Show items created after"
-        />
-
-        {perspective === 'orbit' && (
-          <select className="select" style={{ width: 'auto', fontSize: '0.8rem' }} value={depth} onChange={(e) => setDepth(Number(e.target.value) as 1 | 2)} aria-label="Relationship depth">
-            <option value={1}>Depth: 1 hop</option>
-            <option value={2}>Depth: 2 hops</option>
-          </select>
-        )}
-
-        <select className="select" style={{ width: 'auto', fontSize: '0.8rem' }} value={maxNodes} onChange={(e) => setMaxNodes(Number(e.target.value))} aria-label="Visible node limit">
-          <option value={50}>Cap: 50 nodes</option>
-          <option value={90}>Cap: 90 nodes</option>
-          <option value={180}>Cap: 180 nodes</option>
-          <option value={300}>Cap: 300 nodes</option>
-        </select>
-
-        <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-          <input type="checkbox" checked={includeSuggested} onChange={(e) => setIncludeSuggested(e.target.checked)} />
-          Synapse dashed edges
+      {filters && <div className="map-filters">
+        <label><Search size={14}/> Title or tag
+          <input type="search" className="input" placeholder="Filter notes…" aria-label="Filter graph by title or tag"
+            value={searchQuery} onChange={e => setSearchQuery(e.target.value)}/>
         </label>
-      </div>
+        <label>Type
+          <select className="select" aria-label="Filter graph by type" value={typeFilter} onChange={e => setTypeFilter(e.target.value)}>
+            <option value="all">All types</option>
+            {types.map(type => <option key={type} value={type}>{resolveTypeMeta(type, preferences.customTypes).pluralLabel}</option>)}
+          </select>
+        </label>
+        <label>{tTerm('collection')}
+          <select className="select" aria-label="Filter graph by collection" value={collectionFilter} onChange={e => setCollectionFilter(e.target.value)}>
+            <option value="all">All {tTerm('collections')}</option>
+            {collections.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </label>
+        <label>Created after
+          <input type="date" className="input" value={afterDate} onChange={e => setAfterDate(e.target.value)} aria-label="Created after date"/>
+        </label>
+        <label>Visible node limit<select className="select" value={maxNodes} onChange={e => setMaxNodes(Number(e.target.value))}>
+          {[50, 90, 180, 300].map(count => <option key={count}>{count}</option>)}
+        </select></label>
+        <label className="map-check"><input type="checkbox" disabled={!preferences.synapseEnabled || suggestions} checked={preferences.synapseEnabled && (showSuggestions || suggestions)} onChange={e => setShowSuggestions(e.target.checked)}/>Show suggestions on map</label>
+      </div>}
 
-      {graph.nodes.length === 0 ? (
-        <div className="atlas-card" style={{ textAlign: 'center', padding: '44px 20px' }}>
-          <img src="/assets/illustrations/first-connection.svg" alt="" style={{ width: 220, margin: '0 auto 12px', display: 'block' }} />
-          <h3>Your Cognitive Atlas Awaits</h3>
-          <p style={{ color: 'var(--text-muted)', fontSize: '0.86rem', marginTop: 4 }}>
-            Capture notes, add tags, or load the Demonstration Workspace from Today to explore your knowledge network.
-          </p>
+      {perspective === 'orbit' && <label>Relationship depth <select className="select" value={depth} onChange={e => setDepth(Number(e.target.value) as 1 | 2)}>
+        <option value="1">1 hop</option><option value="2">2 hops</option>
+      </select></label>}
+      {canBroaden && <div className="map-tools">
+        <p>{limited ? 'Showing only this working set.' : 'Filters or the visible limit can hide a connection.'}</p>
+        <button className="btn btn-sm" type="button" onClick={broaden}>Broaden view</button>
+      </div>}
+
+      {finding && <form className="map-finder" onSubmit={e => {e.preventDefault(); setSearched(true); focus(from);}}>
+        <div className="map-controls">
+          <label>From<select className="select" aria-label="Trail start" required value={byId.has(from) ? from : ''}
+            onChange={e => {setFrom(e.target.value);setSearched(false);}}><option value="">Choose a note</option>{options}</select></label>
+          <label>To<select className="select" aria-label="Trail end" required value={byId.has(to) ? to : ''}
+            onChange={e => {setTo(e.target.value);setSearched(false);}}><option value="">Choose a note</option>{options}</select></label>
+          <button type="submit" className="btn btn-primary" disabled={!byId.has(from) || !byId.has(to)}>Find a path</button>
         </div>
-      ) : accessibleListMode ? (
-        <div className="atlas-card" aria-label="Accessible graph relationship table">
-          <div className="section-heading">Accessible Graph Directory</div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {graph.nodes.map((node) => {
-              const nodeEdges = graph.edges.filter((e) => e.source === node.id || e.target === node.id);
-              return (
-                <div
-                  key={node.id}
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: 'var(--radius-md)',
-                    background: 'var(--bg-subtle)',
-                    border: '1px solid var(--border-subtle)',
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <button
-                      type="button"
-                      onClick={() => node.kind === 'item' && selectItem(node.id)}
-                      style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left', color: node.color, fontWeight: 650, cursor: 'pointer' }}
-                    >
-                      {node.label} ({node.shape})
-                    </button>
-                    <span className="pill">{nodeEdges.length} connections</span>
-                  </div>
-                  {nodeEdges.length > 0 && (
-                    <ul style={{ margin: '6px 0 0 18px', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                      {nodeEdges.map((edge) => {
-                        const otherId = edge.source === node.id ? edge.target : edge.source;
-                        const other = nodeById.get(otherId);
-                        return (
-                          <li key={edge.id}>
-                            [{edge.kind === 'suggested' ? 'Suggested' : 'Explicit'}: {edge.label}] →{' '}
-                            <strong>{other?.label ?? otherId}</strong>
-                            {edge.reason ? ` (${edge.reason})` : ''}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-                </div>
-              );
+        <div className="map-controls">
+          <label className="map-check"><input type="checkbox" disabled={!preferences.synapseEnabled} checked={suggestions && preferences.synapseEnabled} onChange={e => setSuggestions(e.target.checked)}/>Include suggestions</label>
+          <label className="map-check"><input type="checkbox" checked={membership} onChange={e => setMembership(e.target.checked)}/>Include collection membership</label>
+          <span>Up to five steps</span>
+        </div>
+      </form>}
+
+      {searched && !result && <p role="status">{(!byId.has(from) || !byId.has(to)) && 'Source unavailable. '}No path in this view. {canBroaden ? 'Try a broader view.' : 'Try another pair or include suggestions.'}</p>}
+      {searched && result?.length === 0 && <p role="status">These are the same note. Choose a different endpoint.</p>}
+      {!notes.length ? <div className="map-empty">
+        <Network size={30}/>
+        {canBroaden ? <p>No visible notes match this view.</p> : <>
+          <h3>Your first point starts with a {tTerm('note')}.</h3>
+          <button type="button" className="btn btn-primary" onClick={() => setDestination('capture')}>Open capture</button>
+        </>}
+      </div> : <div className="map-split">
+        <div>
+          {directory ? <div className="map-directory">
+            <h3>Accessible Graph Directory</h3>
+            {graph.nodes.map(point => <div key={point.id}>
+              <button type="button" className="map-title" onClick={() => focus(point.id)}>{point.label}</button>
+              {graph.edges.filter(edge => edge.source === point.id || edge.target === point.id).map(edge =>
+                <p key={edge.id}>{relation(edge, byId)}</p>)}
+            </div>)}
+          </div> : <MapSheet nodes={graph.nodes} edges={graph.edges}
+            key={perspective} activeId={active.id} select={focus} orbit={orbit} trail={result}
+            animated={preferences.motionIntensity !== 'reduced'}/>}
+          <p className="map-key">Solid lines show saved relationships. Dashed lines are suggestions.</p>
+        </div>
+        <aside>
+          {result && result.length > 0 && <section className="map-trail" aria-label="Trail steps">
+            <span className="map-kicker"><Route size={15}/> {result.length} {result.length === 1 ? 'step' : 'steps'}</span>
+            <ol>
+              {[from, ...result.map(s => s.to)].map((id, i) => {
+                const step = result[i - 1];
+                return <li key={id}>
+                  {step && <p>{relation(step.edge, byId)}
+                    {step.reverse && step.edge.kind === 'explicit' && ' · Upstream'}</p>}
+                  <button type="button" className="map-title" aria-current={id === active.id ? 'step' : undefined} onClick={() => focus(id)}>{byId.get(id)?.label}</button>
+                </li>;
+              })}
+            </ol>
+            <button className="btn btn-primary" type="button" onClick={() => save(ids)}><Bookmark size={14}/>Save trail</button>
+          </section>}
+          <span className="map-kicker"><Network size={16}/> In focus</span>
+          <h3>{active.label}</h3>
+          {active.item && <>
+            <p>{active.item.content.slice(0, 190)}{active.item.content.length > 190 ? '…' : ''}</p>
+            <div className="map-controls">
+              {active.item.tags.slice(0, 8).map((tag, i) => <span className="map-tag" key={i}>#{tag}</span>)}
+            </div>
+            <div className="map-controls">
+              <button type="button" className="btn btn-primary" onClick={() => selectItem(active.id, {openInStudio:true})}>Read {tTerm('note')}<ArrowUpRight size={15}/></button>
+              <button type="button" className="btn btn-sm" onClick={() => orbit(active.id)}>Center orbit</button>
+              <button type="button" className="btn btn-sm" onClick={() => save(ids.length ? ids : [active.id])}>Pause here</button>
+            </div>
+          </>}
+          <strong>Neighbors · {connected.length}</strong>
+          <div>
+            {connected.map(edge => {
+              const other = byId.get(edge.source === active.id ? edge.target : edge.source)!;
+              return <div key={edge.id} className="map-neighbor">
+                <button type="button" className="map-title" onClick={() => focus(other.id)}>{other.label}</button>
+                {edge.kind === 'suggested' && <button type="button" className="btn btn-sm" disabled={busy}
+                  onClick={() => void connect(other.id,'relates-to',edge.reason)}><Link2 size={14}/>Accept</button>}
+                {edge.linkId && <button type="button" className="icon-btn" aria-label={'Remove link with ' + other.label}
+                  onClick={() => {
+                    if (window.confirm('Remove this saved relationship? Both notes will be kept.')) {
+                      void deleteLink(edge.linkId!).catch(() => pushToast({tone: 'error', message: 'Unable to remove the link.'}));
+                    }
+                  }}><Trash2 size={15}/></button>}
+                <p>{relation(edge, byId)}</p>
+              </div>;
             })}
+            {!connected.length && <p>Save a link or give two notes a shared tag.</p>}
           </div>
-        </div>
-      ) : (
-        <div className="split-2" style={{ gridTemplateColumns: 'minmax(0, 2.2fr) minmax(260px, 1fr)' }}>
-          {/* Interactive SVG Graph Canvas */}
-          <div
-            className="atlas-card"
-            style={{
-              position: 'relative',
-              padding: 0,
-              overflow: 'hidden',
-              minHeight: fullscreen ? 580 : 500,
-              backgroundImage: 'url("/assets/backgrounds/atlas-grid.svg")',
-              backgroundSize: 'cover',
-              userSelect: 'none',
-            }}
-          >
-            {/* Zoom Controls */}
-            <div style={{ position: 'absolute', top: 12, right: 12, zIndex: 5, display: 'flex', gap: 6 }}>
-              <button type="button" className="icon-btn" onClick={() => setZoom((z) => Math.min(2.6, +(z + 0.25).toFixed(2)))} aria-label="Zoom in">
-                <ZoomIn size={14} />
-              </button>
-              <button type="button" className="icon-btn" onClick={() => setZoom((z) => Math.max(0.45, +(z - 0.25).toFixed(2)))} aria-label="Zoom out">
-                <ZoomOut size={14} />
-              </button>
-              <button type="button" className="icon-btn" onClick={handleResetView} aria-label="Reset graph view">
-                <RotateCcw size={14} />
-              </button>
-            </div>
-
-            {/* Legend */}
-            <div
-              style={{
-                position: 'absolute',
-                bottom: 12,
-                left: 12,
-                zIndex: 5,
-                display: 'flex',
-                flexWrap: 'wrap',
-                gap: 10,
-                padding: '6px 10px',
-                borderRadius: 'var(--radius-md)',
-                background: 'var(--glass-bg)',
-                border: '1px solid var(--border-subtle)',
-                fontSize: '0.72rem',
-              }}
-            >
-              <span>● Note · ◆ Idea · ■ Snippet · ▲ Task · ⬡ Link/Collection</span>
-              <span style={{ color: 'var(--accent-secondary)' }}>— Explicit</span>
-              <span style={{ color: 'var(--accent-amber)' }}>-- Synapse Suggested</span>
-            </div>
-
-            <svg
-              viewBox="0 0 920 560"
-              style={{ width: '100%', height: fullscreen ? 580 : 500, cursor: dragging ? 'grabbing' : 'grab', display: 'block' }}
-              onWheel={(e) => {
-                e.preventDefault();
-                const delta = e.deltaY < 0 ? 0.12 : -0.12;
-                setZoom((z) => Math.max(0.45, Math.min(2.6, +(z + delta).toFixed(2))));
-              }}
-              onMouseDown={(e) => {
-                if ((e.target as HTMLElement).closest('[data-graph-node]')) return;
-                setDragging({ startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y });
-              }}
-              onMouseMove={(e) => {
-                if (!dragging) return;
-                setPan({
-                  x: dragging.origX + (e.clientX - dragging.startX) / zoom,
-                  y: dragging.origY + (e.clientY - dragging.startY) / zoom,
-                });
-              }}
-              onMouseUp={() => setDragging(null)}
-              onMouseLeave={() => setDragging(null)}
-              role="img"
-              aria-label="Interactive Cognitive Atlas Knowledge Graph"
-            >
-              <g transform={`translate(${460 + pan.x}, ${280 + pan.y}) scale(${zoom}) translate(-460, -280)`}>
-                {/* Edges */}
-                {graph.edges.map((edge) => {
-                  const s = nodeById.get(edge.source);
-                  const t = nodeById.get(edge.target);
-                  if (!s || !t) return null;
-                  const isConnectedToActive = activeNode && (edge.source === activeNode.id || edge.target === activeNode.id);
-                  const stroke =
-                    edge.kind === 'suggested'
-                      ? '#E8BB75'
-                      : edge.kind === 'collection-member'
-                        ? 'rgba(143,164,183,0.45)'
-                        : '#A3A2FF';
-                  return (
-                    <line
-                      key={edge.id}
-                      x1={s.x}
-                      y1={s.y}
-                      x2={t.x}
-                      y2={t.y}
-                      stroke={stroke}
-                      strokeWidth={isConnectedToActive ? 2.2 : 1.3}
-                      strokeOpacity={isConnectedToActive ? 0.92 : 0.45}
-                      strokeDasharray={edge.kind === 'suggested' ? '5 4' : undefined}
-                    />
-                  );
-                })}
-
-                {/* Nodes */}
-                {graph.nodes.map((node) => {
-                  const isSelected = activeNode?.id === node.id;
-                  const isMatch = Boolean(queryLower && node.label.toLowerCase().includes(queryLower));
-                  const dimmed = Boolean(queryLower && !isMatch && !isSelected);
-                  return (
-                    <g
-                      key={node.id}
-                      data-graph-node={node.id}
-                      transform={`translate(${node.x}, ${node.y})`}
-                      style={{ cursor: 'pointer', opacity: dimmed ? 0.25 : 1 }}
-                      onClick={() => {
-                        if (node.kind === 'item') selectItem(node.id);
-                      }}
-                      onDoubleClick={() => {
-                        if (node.kind === 'item') {
-                          selectItem(node.id);
-                          setPerspective('orbit');
-                        }
-                      }}
-                    >
-                      {renderNodeGlyph(node, isMatch, isSelected)}
-                      <text
-                        y={node.radius + 15}
-                        textAnchor="middle"
-                        fill="var(--text-primary)"
-                        fontSize={isSelected || isMatch ? 12 : 10.5}
-                        fontWeight={isSelected ? 700 : 550}
-                        style={{
-                          pointerEvents: 'none',
-                          paintOrder: 'stroke',
-                          stroke: 'var(--bg-canvas)',
-                          strokeWidth: 4,
-                          strokeLinejoin: 'round',
-                        }}
-                      >
-                        {node.label.length > 24 ? `${node.label.slice(0, 22)}…` : node.label}
-                      </text>
-                    </g>
-                  );
-                })}
-              </g>
-            </svg>
+          {active.item && notes.length > 1 && <details className="map-add">
+            <summary><Plus size={15}/> Add a link <ChevronDown size={14}/></summary>
+            <select className="select" aria-label="Connect node target" value={byId.has(target) ? target : ''} onChange={e => setTarget(e.target.value)}>
+              <option value="">Choose a visible target</option>
+              {notes.filter(n => n.id !== active.id).map(n => <option key={n.id} value={n.id}>{n.label}</option>)}
+            </select>
+            {target && byId.has(target) && <>
+              <select className="select" aria-label="Relationship" value={kind} onChange={e => setKind(e.target.value as RelationType)}>
+                {relations.map(r => <option key={r}>{r}</option>)}
+              </select>
+              <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void connect(target,kind)}>Connect</button>
+            </>}
+          </details>}
+        </aside>
+      </div>}
+      <dialog ref={dialog} className="thread-dialog" aria-label="Save a Context Capsule">
+        <form onSubmit={e => {e.preventDefault(); void saveCapsule();}}>
+          <div className="thread-row">
+            <h3>Save this thread</h3>
+            <button type="button" className="icon-btn" aria-label="Close" onClick={() => dialog.current?.close()}><X size={17}/></button>
           </div>
-
-          {/* Graph Node Inspector & Edge Editor */}
-          <div className="atlas-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {activeNode ? (
-              <>
-                <div>
-                  <span className="pill" style={{ color: activeNode.color, marginBottom: 6 }}>
-                    {activeNode.kind === 'collection' ? 'Collection' : activeNode.item?.type ?? 'Item'} · {activeNode.shape}
-                  </span>
-                  <h3 style={{ fontSize: '1.05rem', fontWeight: 700 }}>{activeNode.label}</h3>
-                  {activeNode.item && (
-                    <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: 4 }}>
-                      {activeNode.item.content.slice(0, 140)}
-                      {activeNode.item.content.length > 140 ? '…' : ''}
-                    </p>
-                  )}
-                </div>
-
-                {activeNode.kind === 'item' && (
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    <button type="button" className="btn btn-sm btn-primary" onClick={() => selectItem(activeNode.id, { openInStudio: true })}>
-                      Open in Studio
-                    </button>
-                    <button type="button" className="btn btn-sm" onClick={() => setPerspective('orbit')}>
-                      Center Orbit
-                    </button>
-                  </div>
-                )}
-
-                {activeNode.kind === 'item' && (
-                  <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 10 }}>
-                    <div className="section-heading">Create Explicit Edge</div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                      <select
-                        className="select"
-                        style={{ fontSize: '0.8rem' }}
-                        value={connectTargetId}
-                        onChange={(e) => setConnectTargetId(e.target.value)}
-                        aria-label="Connect node target"
-                      >
-                        <option value="">Choose target node…</option>
-                        {items
-                          .filter((i) => i.status !== 'trashed' && i.id !== activeNode.id)
-                          .slice(0, 60)
-                          .map((i) => (
-                            <option key={i.id} value={i.id}>
-                              {i.title}
-                            </option>
-                          ))}
-                      </select>
-                      {connectTargetId && (
-                        <div style={{ display: 'flex', gap: 6 }}>
-                          <select
-                            className="select"
-                            style={{ fontSize: '0.8rem' }}
-                            value={connectRelation}
-                            onChange={(e) => setConnectRelation(e.target.value as RelationType)}
-                          >
-                            <option value="relates-to">relates-to</option>
-                            <option value="supports">supports</option>
-                            <option value="expands">expands</option>
-                            <option value="implements">implements</option>
-                            <option value="references">references</option>
-                          </select>
-                          <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleConnect()}>
-                            <Plus size={12} /> Connect
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 10 }}>
-                  <div className="section-heading">Neighborhood ({connectedEdges.length})</div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 220, overflowY: 'auto' }}>
-                    {connectedEdges.map((edge) => {
-                      const otherId = edge.source === activeNode.id ? edge.target : edge.source;
-                      const other = nodeById.get(otherId);
-                      return (
-                        <div
-                          key={edge.id}
-                          style={{
-                            padding: '6px 8px',
-                            borderRadius: 'var(--radius-sm)',
-                            background: 'var(--bg-subtle)',
-                            border: edge.kind === 'suggested' ? '1px dashed var(--accent-amber)' : '1px solid var(--border-subtle)',
-                            fontSize: '0.78rem',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 6,
-                          }}
-                        >
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ color: edge.kind === 'suggested' ? 'var(--accent-amber)' : 'var(--accent-secondary)', fontSize: '0.68rem' }}>
-                              {edge.kind === 'suggested' ? 'Suggested' : edge.label}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => other?.kind === 'item' && selectItem(other.id)}
-                              style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left', color: 'var(--text-primary)', cursor: 'pointer', fontWeight: 500 }}
-                            >
-                              {other?.label}
-                            </button>
-                            {edge.reason && <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{edge.reason}</div>}
-                          </div>
-
-                          {edge.kind === 'explicit' && edge.linkId && (
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              style={{ width: 24, height: 24 }}
-                              onClick={() => void deleteLink(edge.linkId!)}
-                              aria-label="Remove edge"
-                            >
-                              <Trash2 size={11} />
-                            </button>
-                          )}
-                          {edge.kind === 'suggested' && activeNode.kind === 'item' && (
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={() => void createLink(activeNode.id, otherId, 'relates-to', edge.reason)}
-                            >
-                              <Link2 size={11} /> Accept
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              </>
-            ) : null}
-          </div>
-        </div>
-      )}
-    </div>
+          <p>Save {saveIds.length} references in a Context Capsule. Suggested links stay suggestions.</p>
+          <label>Capsule name<input className="input" required maxLength={100} value={name} onChange={e => setName(e.target.value)}/></label>
+          <label>Next step on this device (optional)<textarea rows={2} className="textarea" maxLength={500} value={next} onChange={e => setNext(e.target.value)}/></label>
+          {saveError && <p role="alert">{saveError}</p>}
+          <button className="btn btn-primary" type="submit" disabled={busy || !name.trim()}>Save capsule</button>
+        </form>
+      </dialog>
+    </section>
   );
 }
 
-export function MiniAtlasPreview({ onExplore }: { onExplore: () => void }) {
-  const { items, collections, links, preferences, selectItem } = useWorkspace();
-  const graph = useMemo(
-    () =>
-      buildKnowledgeGraph(items, collections, links, preferences, {
-        perspective: 'constellation',
-        focusItemId: null,
-        typeFilter: 'all',
-        collectionFilter: 'all',
-        depth: 1,
-        maxNodes: 24,
-        includeSuggested: true,
-        searchQuery: '',
-      }),
-    [items, collections, links, preferences],
-  );
-  const nodeMap = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n])), [graph.nodes]);
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-      <div
-        style={{
-          height: 170,
-          borderRadius: 'var(--radius-md)',
-          background: 'var(--bg-subtle)',
-          backgroundImage: 'url("/assets/backgrounds/atlas-grid.svg")',
-          backgroundSize: 'cover',
-          border: '1px solid var(--border-subtle)',
-          overflow: 'hidden',
-        }}
-      >
-        {graph.nodes.length === 0 ? (
-          <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: '0.82rem' }}>
-            No nodes mapped yet
-          </div>
-        ) : (
-          <svg viewBox="0 0 920 560" style={{ width: '100%', height: '100%' }} role="img" aria-label="Mini knowledge graph preview">
-            {graph.edges.map((e) => {
-              const a = nodeMap.get(e.source);
-              const b = nodeMap.get(e.target);
-              if (!a || !b) return null;
-              return (
-                <line
-                  key={e.id}
-                  x1={a.x}
-                  y1={a.y}
-                  x2={b.x}
-                  y2={b.y}
-                  stroke={e.kind === 'suggested' ? '#E8BB75' : '#A3A2FF'}
-                  strokeWidth={2}
-                  strokeOpacity={0.5}
-                  strokeDasharray={e.kind === 'suggested' ? '6 5' : undefined}
-                />
-              );
-            })}
-            {graph.nodes.map((n) => (
-              <g key={n.id} transform={`translate(${n.x}, ${n.y})`} style={{ cursor: 'pointer' }} onClick={() => n.kind === 'item' && selectItem(n.id)}>
-                <circle r={n.radius + 3} fill={n.color} opacity={0.9} />
-              </g>
-            ))}
-          </svg>
-        )}
-      </div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-        <span>
-          {graph.nodes.length} nodes · {graph.edges.length} edges
-        </span>
-        <button type="button" className="btn btn-sm" onClick={onExplore}>
-          Open Full Atlas
-        </button>
-      </div>
+export function MiniAtlasPreview({onExplore}: {onExplore: () => void}) {
+  const {items, collections, links, preferences, selectItem} = useWorkspace();
+  const graph = useMemo(() => buildKnowledgeGraph(items, collections, links, preferences, {
+    perspective: 'constellation', focusItemId: null, typeFilter: 'all', collectionFilter: 'all', depth: 1,
+    maxNodes: 24, includeSuggested: true, searchQuery: '',
+  }), [items, collections, links, preferences]);
+  const lookup = new Map(graph.nodes.map(p => [p.id,p]));
+  return <div className="map-mini">
+    {graph.nodes.length ? <svg viewBox="0 0 920 560" role="img" aria-label="Mini knowledge graph preview">
+      {graph.edges.map(edge => {
+        const a = lookup.get(edge.source)!, b = lookup.get(edge.target)!;
+        return <line key={edge.id} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="var(--muted)" strokeWidth={3} strokeDasharray={edge.kind === 'suggested' ? '8 6' : undefined}/>;
+      })}
+      {graph.nodes.map(p => <circle key={p.id} cx={p.x} cy={p.y} r={p.radius + 7} fill="var(--cobalt)" onClick={() => selectItem(p.id)}><title>{p.label}</title></circle>)}
+    </svg> : <p>No notes mapped yet.</p>}
+    <div className="map-tools">
+      <small>{graph.nodes.length} points · {graph.edges.length} connections</small>
+      <button className="btn btn-sm" type="button" onClick={onExplore}>Open Full Atlas</button>
     </div>
-  );
+  </div>;
 }

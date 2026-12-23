@@ -12,7 +12,7 @@ type SortMode = 'updated' | 'created' | 'accessed' | 'title' | 'priority';
 const PAGE_STEP = 48;
 
 export function LibraryView() {
-  const { items, collections, preferences, bulkUpdateItems, selectItem, tTerm, pushToast } = useWorkspace();
+  const { items, setDestination, savedSearches, saveSearchQuery, collections, preferences, bulkUpdateItems, selectItem, tTerm, pushToast } = useWorkspace();
 
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<string>('all');
@@ -22,7 +22,7 @@ export function LibraryView() {
   const [sortMode, setSortMode] = useState<SortMode>('updated');
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('masonry');
   const [visibleLimit, setVisibleLimit] = useState(PAGE_STEP);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selection, setSelectedIds] = useState<string[]>([]);
 
   const nonTrashed = useMemo(() => items.filter((i) => i.status !== 'trashed'), [items]);
 
@@ -70,16 +70,36 @@ export function LibraryView() {
   const regularItems = useMemo(() => filtered.filter((i) => !i.pinned), [filtered]);
   const pagedRegular = regularItems.slice(0, visibleLimit);
 
+  const [updating,setUpdating]=useState(false);
+  const selectedIds=useMemo(()=>{
+    const visible=new Set(filtered.map(item=>item.id));
+    return selection.filter(id=>visible.has(id));
+  },[selection,filtered]);
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
   const handleBulkAction = async (action: 'archive' | 'trash' | 'activate') => {
-    if (selectedIds.length === 0) return;
+    if (updating || !selectedIds.length) return;
+    const selected = new Set(selectedIds);
+    const previous = filtered.filter(item=>selected.has(item.id));
+    if(action==='trash' && !confirm('Move '+previous.length+' selected items to Trash?')) return;
     const statusMap = { archive: 'archived', trash: 'trashed', activate: 'active' } as const;
-    await bulkUpdateItems(selectedIds, { status: statusMap[action] });
-    pushToast({ tone: 'info', message: `Updated ${selectedIds.length} items.` });
-    setSelectedIds([]);
+    setUpdating(true);
+    try {
+      await bulkUpdateItems(selectedIds, { status: statusMap[action], trashedAt: action==='trash'? Date.now():undefined });
+      pushToast({tone:'info', message:'Updated '+previous.length+' items.', actionLabel:'Undo',onAction:()=>{
+        const statuses=new Set(previous.map(item=>item.status));
+        void (async()=>{
+          for (const status of statuses) {
+            await bulkUpdateItems(previous.filter(item=>item.status===status).map(item=>item.id),{status,trashedAt:undefined});
+          }
+        })().catch(()=>pushToast({tone:'error',message:'Could not undo all changes. Check the library.'}));
+      }});
+      setSelectedIds([]);
+    } catch {
+      pushToast({tone:'error',message:'Could not update your selection. Try again.'});
+    } finally {setUpdating(false);}
   };
 
   const allTypes = [...Object.keys(BUILTIN_TYPE_META), ...preferences.customTypes.map((c) => c.id)];
@@ -92,7 +112,7 @@ export function LibraryView() {
             {tTerm('library')} ({filtered.length})
           </h2>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.86rem' }}>
-            Searchable, filterable knowledge repository with multi-view rendering.
+            Find a thought by title, tag or collection.
           </p>
         </div>
 
@@ -232,6 +252,11 @@ export function LibraryView() {
         </div>
       </div>
 
+      {(query.trim() || savedSearches.length>0) && <div className="paper-searches">
+        {query.trim() && !savedSearches.some(search=>search.query===query.trim()) &&
+          <button className="btn btn-sm" onClick={()=>void saveSearchQuery(query.trim(),query.trim())}>Save search</button>}
+        {savedSearches.map(search=><button className="pill pill-btn" key={search.id} onClick={()=>setQuery(search.query)}>{search.name}</button>)}
+      </div>}
       {/* Bulk actions */}
       {selectedIds.length > 0 && (
         <div
@@ -240,13 +265,13 @@ export function LibraryView() {
         >
           <span style={{ fontSize: '0.86rem', fontWeight: 600 }}>{selectedIds.length} selected</span>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="btn btn-sm" onClick={() => void handleBulkAction('activate')}>
+            <button type="button" className="btn btn-sm" disabled={updating} onClick={() => void handleBulkAction('activate')}>
               Mark Active
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => void handleBulkAction('archive')}>
+            <button type="button" className="btn btn-sm" disabled={updating} onClick={() => void handleBulkAction('archive')}>
               <Archive size={13} /> Archive
             </button>
-            <button type="button" className="btn btn-sm btn-danger" onClick={() => void handleBulkAction('trash')}>
+            <button type="button" className="btn btn-sm btn-danger" disabled={updating} onClick={() => void handleBulkAction('trash')}>
               <Trash2 size={13} /> Trash
             </button>
             <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSelectedIds([])}>
@@ -259,10 +284,11 @@ export function LibraryView() {
       {/* Results */}
       {filtered.length === 0 ? (
         <div className="atlas-card" style={{ textAlign: 'center', padding: '44px 20px' }}>
-          <img src="/assets/illustrations/no-results.svg" alt="" style={{ width: 200, margin: '0 auto 12px', display: 'block' }} />
-          <h3 style={{ fontSize: '1.05rem', marginBottom: 6 }}>No Matching Knowledge</h3>
+          <img className="paper-empty" src="/assets/art/bloom-960.webp" alt="" style={{ width: 200, margin: '0 auto 12px', display: 'block' }} />
+          <h3 style={{ fontSize: '1.05rem', marginBottom: 6 }}>{nonTrashed.length?'No matches yet':'Start your '+tTerm('library').toLowerCase()}</h3>
+          <button className="btn btn-primary" onClick={()=>setDestination('capture')}>New {tTerm('note').toLowerCase()}</button>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.86rem' }}>
-            Adjust your filters or capture new items to populate this view.
+            {nonTrashed.length ? 'Try a different tag, date or keyword.' : 'Your first capture will appear here.'}
           </p>
         </div>
       ) : layoutMode === 'table' ? (
@@ -295,10 +321,10 @@ export function LibraryView() {
                         aria-label={`Select ${item.title}`}
                       />
                     </td>
-                    <td style={{ padding: '9px 12px', fontWeight: 600 }}>{item.title}</td>
+                    <td style={{ padding:'9px 12px' }}><button className="table-title" onClick={e=>{e.stopPropagation();selectItem(item.id,{openInStudio:true})}}>{item.title}</button></td>
                     <td style={{ padding: '9px 12px', color: meta.color }}>{meta.label}</td>
                     <td style={{ padding: '9px 12px', textTransform: 'capitalize' }}>{item.status}</td>
-                    <td style={{ padding: '9px 12px', color: 'var(--text-muted)' }}>{item.tags.join(', ')}</td>
+                    <td style={{ padding: '9px 12px', color: 'var(--text-muted)' }}>{item.tags.map(tag=><button key={tag} className="pill pill-btn" onClick={e=>{e.stopPropagation();setTagFilter(tag)}}>#{tag}</button>)}</td>
                     <td style={{ padding: '9px 12px', color: 'var(--text-muted)' }}>{formatRelativeTime(item.updatedAt)}</td>
                   </tr>
                 );

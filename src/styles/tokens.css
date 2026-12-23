@@ -1,94 +1,83 @@
 :root {
-  /* Cognitive Atlas Default Dark Palette */
-  --bg-canvas: #0C1119;
-  --bg-surface: #151F2B;
-  --bg-elevated: #1C2937;
-  --bg-subtle: #111A24;
-
-  --text-primary: #EAF0E9;
-  --text-secondary: #C1CED8;
-  --text-muted: #8FA4B7;
-
-  --accent-primary: #69E6CF;
-  --accent-secondary: #A3A2FF;
-  --accent-amber: #E8BB75;
-  --accent-coral: #F08080;
-  --accent-contrast: #081316;
-
-  --border-subtle: rgba(234, 240, 233, 0.09);
-  --border-strong: rgba(234, 240, 233, 0.18);
-  --glass-bg: rgba(12, 17, 25, 0.86);
-
-  --font-display: 'Manrope', 'Inter', system-ui, -apple-system, sans-serif;
-  --font-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  /* Paper Atlas and the existing workspace share one palette. */
+  --sheet: var(--leaf);
+  --muted: var(--fade);
+  --cobalt: var(--sea);
+  --red: var(--accent);
+  --display: var(--title);
+  --mono: var(--code);
+  --bg-canvas: var(--paper);
+  --bg-surface: var(--sheet);
+  --bg-elevated: var(--wash);
+  --bg-subtle: var(--wash);
+  --text-primary: var(--ink);
+  --text-secondary: var(--muted);
+  --text-muted: var(--muted);
+  --accent-primary: var(--accent);
+  --accent-secondary: var(--cobalt);
+  --accent-amber: #895316;
+  --accent-coral: #b7391e;
+  --accent-contrast: var(--on);
+  --border-subtle: var(--rule);
+  --border-strong: #818578;
+  --glass-bg: var(--sheet);
+  --font-display: var(--display);
+  --font-sans: var(--ui);
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-
-  --radius-xl: 18px;
-  --radius-lg: 14px;
-  --radius-md: 10px;
+  --radius-xl: 19px;
+  --radius-lg: 16px;
+  --radius-md: 12px;
   --radius-sm: 7px;
   --radius-pill: 999px;
-
-  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.22);
-  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.32);
-  --shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.48);
-
-  --dur-micro: 160ms;
-  --dur-panel: 260ms;
-  --ease-atlas: cubic-bezier(0.22, 1, 0.36, 1);
-
-  --rail-width: 244px;
+  --shadow-sm: 0 2px 10px rgb(16 40 72 / 6%);
+  --shadow-md: 0 12px 32px rgb(16 40 72 / 11%);
+  --shadow-lg: 0 24px 56px rgb(16 40 72 / 16%);
+  --dur-micro: var(--fast);
+  --dur-panel: var(--panel);
+  --ease-atlas: var(--ease);
+  --rail-width: 235px;
   --inspector-width: 320px;
   --space-unit: 16px;
-  --font-base-size: 15px;
+  --font-base-size: 16px;
+  --editor-width: 70ch;
+  color-scheme: light;
 }
 
-:root[data-font-family='editorial'] {
-  --font-display: 'Manrope', Georgia, serif;
-  --font-sans: 'Inter', system-ui, sans-serif;
+:root[data-mode='night'] {
+  --accent-amber: #ffd293;
+  --accent-coral: #ff9674;
+  --border-strong: #7f96b2;
+  --shadow-sm: 0 2px 10px rgb(0 0 0 / 12%);
+  --shadow-md: 0 12px 32px rgb(0 0 0 / 25%);
+  --shadow-lg: 0 24px 56px rgb(0 0 0 / 35%);
+  color-scheme: dark;
 }
-
-:root[data-font-family='mono'] {
-  --font-display: 'JetBrains Mono', monospace;
-  --font-sans: 'JetBrains Mono', monospace;
+:root[data-font-family='editorial'] { --ui: Georgia, 'Noto Serif', serif; }
+:root[data-font-family='mono'] { --title: var(--font-mono); --ui: var(--font-mono); }
+:root[data-editor-width='narrow'] { --editor-width: 60ch; }
+:root[data-editor-width='wide'] { --editor-width: 92ch; }
+:root[data-font-scale='sm'] { --font-base-size: 15px; }
+:root[data-font-scale='lg'] { --font-base-size: 18px; }
+:root[data-density='compact'] { --space-unit: 11px; --gap: 14px; }
+:root[data-density='spacious'] { --space-unit: 22px; --gap: 32px; }
+:root[data-motion='subtle'] { --dur-micro: 140ms; --dur-panel: 220ms; }
+:root[data-motion='reduced'] { --dur-micro: 0ms; --dur-panel: 0ms; --fast: 0ms; --panel: 0ms; --print: 0ms; }
+:root[data-motion='reduced'] *,
+:root[data-motion='reduced'] *::before,
+:root[data-motion='reduced'] *::after {
+  animation-duration: .01ms !important;
+  animation-iteration-count: 1 !important;
+  animation-delay: 0ms !important;
+  transition-duration: .01ms !important;
+  scroll-behavior: auto !important;
 }
-
-:root[data-font-scale='sm'] {
-  --font-base-size: 14px;
-}
-:root[data-font-scale='md'] {
-  --font-base-size: 15px;
-}
-:root[data-font-scale='lg'] {
-  --font-base-size: 16.5px;
-}
-
-:root[data-density='compact'] {
-  --space-unit: 11px;
-}
-:root[data-density='balanced'] {
-  --space-unit: 16px;
-}
-:root[data-density='spacious'] {
-  --space-unit: 22px;
-}
-
-:root[data-motion='full'] {
-  --dur-micro: 200ms;
-  --dur-panel: 340ms;
-}
-:root[data-motion='subtle'] {
-  --dur-micro: 150ms;
-  --dur-panel: 240ms;
-}
-:root[data-motion='reduced'] {
-  --dur-micro: 0ms;
-  --dur-panel: 0ms;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  :root {
-    --dur-micro: 0ms !important;
-    --dur-panel: 0ms !important;
+  :root { --dur-micro: 0ms !important; --dur-panel: 0ms !important; }
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
   }
 }

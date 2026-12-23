@@ -13,7 +13,7 @@ import {
   Inbox,
   Layers,
   Lightbulb,
-  Menu,
+  Menu, Moon, Ellipsis, FileText, Home,
   Palette,
   PanelRight,
   Plus,
@@ -35,7 +35,7 @@ const InboxView = React.lazy(() => import('../features/library/InboxView').then(
 const LibraryView = React.lazy(() => import('../features/library/LibraryView').then(module => ({default: module.LibraryView})));
 const CollectionsView = React.lazy(() => import('../features/library/CollectionsView').then(module => ({default: module.CollectionsView})));
 const ThoughtStudioView = React.lazy(() => import('../features/editor/ThoughtStudioView').then(module => ({default: module.ThoughtStudioView})));
-import { CognitiveAtlasView } from '../features/atlas/CognitiveAtlasView';
+const CognitiveAtlasView = React.lazy(() => import('../features/atlas/CognitiveAtlasView').then(module => ({ default: module.CognitiveAtlasView })));
 const ChronicleView = React.lazy(() => import('../features/chronicle/ChronicleView').then(module => ({default: module.ChronicleView})));
 const IdeaIncubatorView = React.lazy(() => import('../features/incubator/IdeaIncubatorView').then(module => ({default: module.IdeaIncubatorView})));
 const RecallView = React.lazy(() => import('../features/recall/RecallView').then(module => ({default: module.RecallView})));
@@ -50,10 +50,10 @@ import { RightInspector } from '../components/RightInspector';
 import { CommandPalette } from '../components/CommandPalette';
 
 const RelayView = React.lazy(() => import('../features/relay/RelayView'));
-const Landing = React.lazy(() => import('../features/landing/Landing'));
+
 
 const DEST_META: Record<DestinationId, { labelKey?: keyof ReturnType<typeof useWorkspace>['preferences']['terminology']; fallback: string; icon: React.ReactNode }> = {
-  today: { fallback: 'Today', icon: <Sun size={17} /> },
+  today: { fallback: 'Today', icon: <Home size={17} /> },
   capture: { fallback: 'Capture', icon: <Plus size={17} /> },
   inbox: { labelKey: 'inbox', fallback: 'Inbox', icon: <Inbox size={17} /> },
   library: { labelKey: 'library', fallback: 'Library', icon: <BookOpen size={17} /> },
@@ -90,12 +90,52 @@ function QuivraShell() {
     dismissToast,
     tTerm,
     authUser,
-    authCallback,
+    authCallback, selectItem, updatePreferences, syncConflicts,
     syncState,
     syncQueue,
   } = useWorkspace();
 
   const [railCollapsed, setRailCollapsed] = useState(false);
+  const [more, setMore] = useState(false);
+  const [about,setAbout] = useState(false);
+  const trigger = React.useRef<HTMLButtonElement>(null);
+  const drawer = React.useRef<HTMLElement>(null);
+  const scroll = React.useRef(new Map<string,number>());
+  useEffect(()=>{
+    if(!mobileNavOpen)return;
+    setRailCollapsed(false);
+    const toggle=trigger.current;
+    const nav = drawer.current;
+    nav?.querySelector<HTMLButtonElement>('[aria-label="Close navigation menu"]')?.focus({preventScroll:true});
+    const cycle = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab' || !nav) return;
+      const controls = [...nav.querySelectorAll<HTMLElement>('button:not(:disabled), a[href]')]
+        .filter(control => control.getClientRects().length > 0);
+      const first = controls[0], last = controls[controls.length - 1];
+      if (document.activeElement === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
+    };
+    nav?.addEventListener('keydown', cycle);
+    const resize=()=>{if(innerWidth>860)setMobileNavOpen(false)};
+    window.addEventListener('resize',resize);
+    return ()=>{
+      nav?.removeEventListener('keydown', cycle);
+      window.removeEventListener('resize',resize);
+      toggle?.focus({preventScroll:true});
+    };
+  },[mobileNavOpen]);
+  useEffect(()=>{
+    const content=document.getElementById('main-content');
+    if(!content)return;
+    const key=(authUser?.id??'guest')+'/'+destination;
+    const top=scroll.current.get(key)??0;
+    const frame=requestAnimationFrame(()=>content.scrollTop=top);
+    const record=()=>scroll.current.set(key,content.scrollTop);
+    content.addEventListener('scroll',record);
+    return ()=>{cancelAnimationFrame(frame);content.removeEventListener('scroll',record)};
+  },[destination,authUser?.id,ready]);
   const [isOffline, setIsOffline] = useState(() => (typeof navigator !== 'undefined' ? !navigator.onLine : false));
 
   useEffect(() => {
@@ -133,7 +173,7 @@ function QuivraShell() {
   );
 
   const themeMode = THEME_PRESETS[preferences.themePreset]?.mode ?? 'dark';
-  const markSrc = themeMode === 'light' ? '/assets/brand/quivra-mark-light.svg' : '/assets/brand/quivra-mark.svg';
+  const markSrc = themeMode === 'light' ? '/assets/brand/quivra.svg' : '/assets/brand/quivra-reverse.svg';
   const relayLink = (
     <a className="rail-item" href="/relay" aria-label="Relay" title="Relay">
       <Radio size={17} />
@@ -143,6 +183,7 @@ function QuivraShell() {
 
   const getDestLabel = (id: DestinationId): string => {
     const meta = DEST_META[id];
+    if (id==='incubator' && tTerm('ideas')!=='Ideas')return tTerm('ideas');
     if (meta.labelKey) return tTerm(meta.labelKey);
     return meta.fallback;
   };
@@ -156,7 +197,7 @@ function QuivraShell() {
     if (!ready) {
       return (
         <div className="atlas-card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-muted)' }}>
-          Initializing QUIVRA Cognitive Atlas…
+          Opening your workspace…
         </div>
       );
     }
@@ -192,12 +233,28 @@ function QuivraShell() {
       case 'account':
         return <AccountView />;
       case 'settings':
-        return <SettingsView />;
+        return <SettingsView key={authUser?.id ?? 'guest'} />;
       default:
         return <TodayView />;
     }
   };
 
+  if (ready && !authCallback.active && destination==='account' && (!authUser ||
+      (new URLSearchParams(location.search).has('recovery') && history.state?.recoveryUser === authUser.id))) {
+    return <React.Suspense fallback={<p role="status">Opening account…</p>}><AccountView /></React.Suspense>;
+  }
+  const primary=['today','library','atlas','lens'];
+  const railItem=(id:DestinationId)=>{
+    const label=getDestLabel(id);
+    const count=id==='inbox'?inboxCount:id==='recall'?dueRecallCount:0;
+    return <button key={id} className={'rail-item'+(destination===id?' active':'')} title={label}
+      aria-label={label} aria-current={destination===id?'page':undefined} onClick={()=>handleNavSelect(id)}>
+      {DEST_META[id].icon}
+      {!railCollapsed&&<span className="rail-item-label">{label}</span>}
+      {!railCollapsed&&count>0&&<span className="rail-badge">{count}</span>}
+    </button>
+  };
+  const status=isOffline?'Offline':!authUser?'Saved locally':syncConflicts.length?'Conflict':syncState==='error'?'Sync failed':syncState==='syncing'?'Syncing…':syncQueue.length?syncQueue.length+' queued':syncState==='synced'?'Synced':'Saved locally';
   if (authCallback.active) {
     return <AuthCallbackView />;
   }
@@ -217,20 +274,21 @@ function QuivraShell() {
       {/* Collapsible Navigation Rail */}
       <aside
         className={`nav-rail${mobileNavOpen ? ' mobile-open' : ''}`}
-        aria-label="Primary Workspace Navigation"
+        id="workspace-navigation" ref={drawer} aria-label="Primary Workspace Navigation"
+        role={mobileNavOpen ? 'dialog' : undefined} aria-modal={mobileNavOpen || undefined}
       >
         <div className="rail-header">
           <button
             type="button"
             className="rail-brand"
-            onClick={() => handleNavSelect('today')}
-            title="QUIVRA — The Cognitive Atlas"
+            onClick={() => location.assign('/')}
+            title="QUIVRA — Paper Atlas"
           >
             <img src={markSrc} alt="QUIVRA mark" width={30} height={30} style={{ flexShrink: 0 }} />
             {!railCollapsed && (
               <div>
                 <span className="rail-brand-title">QUIVRA</span>
-                <span className="rail-brand-sub">Living Atlas</span>
+
               </div>
             )}
           </button>
@@ -248,7 +306,7 @@ function QuivraShell() {
           <button
             type="button"
             className="icon-btn mobile-only"
-            style={{ width: 28, height: 28 }}
+            style={{ width: 44, height: 44 }}
             onClick={() => setMobileNavOpen(false)}
             aria-label="Close navigation menu"
           >
@@ -256,63 +314,44 @@ function QuivraShell() {
           </button>
         </div>
 
+        <button className="btn btn-primary paper-new" onClick={()=>handleNavSelect('capture')} aria-label="New note"><Plus size={18}/>{!railCollapsed&&<>New {tTerm('note').toLocaleLowerCase()}</>}</button>
         <nav className="rail-nav-list">
-          {preferences.navOrder.map((id) => {
-            const meta = DEST_META[id];
-            if (!meta) return null;
-            const label = getDestLabel(id);
-            const active = destination === id;
-            const badge = id === 'inbox' && inboxCount > 0 ? inboxCount : id === 'recall' && dueRecallCount > 0 ? dueRecallCount : null;
-            return (
-              <React.Fragment key={id}>
-              {!railCollapsed && ['today','studio','chronicle','identity'].includes(id) && <span className="rail-group">{({today:'Workspace',studio:'Knowledge tools',chronicle:'Personal space',identity:'Preferences'} as Record<string,string>)[id]}</span>}
-              <button
-                type="button"
-                className={`rail-item${active ? ' active' : ''}`}
-                onClick={() => handleNavSelect(id)}
-                title={label}
-                aria-current={active ? 'page' : undefined}
-              >
-                <span style={{ flexShrink: 0, display: 'inline-flex' }}>{meta.icon}</span>
-                {!railCollapsed && <span className="rail-item-label">{label}</span>}
-                {!railCollapsed && badge !== null && <span className="rail-badge">{badge}</span>}
-              </button>
-              {id === 'capture' && relayLink}
-              </React.Fragment>
-            );
-          })}
-          {!preferences.navOrder.includes('capture') && relayLink}
+          {preferences.navOrder.filter(id=>primary.includes(id)).map(railItem)}
+          {relayLink}
+          <button className="rail-item" aria-label="More tools" aria-expanded={more} onClick={()=>setMore(!more)}><Ellipsis size={18}/>{!railCollapsed&&'More tools'}</button>
+          {more&&preferences.navOrder.filter(id=>!primary.includes(id)&&id!=='identity').map(railItem)}
+          {!railCollapsed&&!more&&items.some(it=>!['trashed','archived'].includes(it.status))&&<>
+            <span className="rail-group">Recent {tTerm('notes').toLocaleLowerCase()}</span>
+            {items.filter(it=>!['trashed','archived'].includes(it.status)).sort((a,b)=>b.accessedAt-a.accessedAt).slice(0,3).map(it=>
+              <button key={it.id} className="rail-item paper-recent" onClick={()=>{selectItem(it.id,{openInStudio:true});setMobileNavOpen(false)}}>
+                <FileText size={15}/><span className="rail-item-label">{it.title}</span>
+              </button>)}</>}
         </nav>
-
-        <div className="rail-footer">
-          {!railCollapsed ? (
-            <>
-              <span>{isOffline ? 'Offline Local Mode' : 'Local-First Active'}</span>
-              <span style={{ color: 'var(--accent-primary)', fontWeight: 600 }}>RHLIVERSE</span>
-            </>
-          ) : (
-            <span title="Local-first RHLIVERSE" style={{ margin: '0 auto', color: 'var(--accent-primary)' }}>
-              ●
-            </span>
-          )}
-        </div>
+        <button className="rail-item paper-custom" aria-label="Identity Studio" onClick={()=>handleNavSelect('identity')}><Palette size={17}/>{!railCollapsed&&'Personalize'}</button>
+        <div className="rail-footer"><button title="About QUIVRA" onClick={()=>setAbout(true)}>{railCollapsed?'Q':'Crafted by RHLIVERSE'}</button></div>
       </aside>
+      {about&&<dialog className="paper-about" ref={el=>{if(el&&!el.open)el.showModal()}} onClose={()=>setAbout(false)}>
+        <h2>QUIVRA · Paper Atlas</h2><p>Crafted by RHLIVERSE</p>
+        <a href="https://github.com/invalid-52" target="_blank" rel="noreferrer">Contact on GitHub</a>
+        <form method="dialog"><button className="btn">Close</button></form>
+      </dialog>}
 
       {/* Main Content Column */}
-      <div className="workspace-column">
+      <div className="workspace-column" inert={mobileNavOpen}>
         <header className="topbar">
           <div className="topbar-left">
             <button
               type="button"
               className="icon-btn mobile-only"
-              onClick={() => setMobileNavOpen(true)}
+              ref={trigger} onClick={() => setMobileNavOpen(true)}
               aria-label="Open navigation menu"
+              aria-expanded={mobileNavOpen} aria-controls="workspace-navigation"
             >
               <Menu size={17} />
             </button>
             <div className="topbar-title-group">
-              <h1 className="topbar-title">{getDestLabel(destination)}</h1>
-              <span className="topbar-sub">Your knowledge, beautifully connected.</span>
+              <span className="topbar-sub">{preferences.workspaceName}　/</span>
+              <span className="topbar-title">{getDestLabel(destination)}</span>
             </div>
           </div>
 
@@ -324,17 +363,7 @@ function QuivraShell() {
               title="Cloud sync and account status"
             >
               <Cloud size={12} />
-              <span>
-                {!authUser
-                  ? 'Guest Local'
-                  : syncState === 'syncing'
-                    ? 'Syncing…'
-                    : syncQueue.length > 0
-                      ? `Pending (${syncQueue.length})`
-                      : syncState === 'synced'
-                        ? 'Synced'
-                        : syncState}
-              </span>
+              <span>{status}</span>
             </button>
 
             {activeCapsule && (
@@ -361,19 +390,13 @@ function QuivraShell() {
               <span style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
                 <Search size={14} />
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  Search workspace…
+                  Find a note
                 </span>
               </span>
               <span className="kbd-hint">Ctrl K</span>
             </button>
 
-            <button
-              type="button"
-              className="btn btn-primary btn-sm desktop-only"
-              onClick={() => setDestination('capture')}
-            >
-              <Plus size={14} /> Capture
-            </button>
+            <button className="icon-btn paper-palette" aria-label={themeMode==='dark'?'Daylight':'Midnight'} onClick={()=>void updatePreferences({themePreset:themeMode==='dark'?'daylight':'midnight',accentOverride:undefined})}>{themeMode==='dark'?<Sun size={18}/>:<Moon size={18}/>}</button>
 
             <button
               type="button"
@@ -388,31 +411,17 @@ function QuivraShell() {
           </div>
         </header>
 
-        <main className="workspace-content" id="main-content">
+        <main className="workspace-content" id="main-content" data-route={destination}>
           <React.Suspense fallback={<p role="status">Opening workspace…</p>}>{renderMainDestination()}</React.Suspense>
         </main>
 
-        <footer className="quivra-footer">
-          <span>
-            <strong>QUIVRA</strong> — Your knowledge, beautifully connected.
-          </span>
-          <span>Crafted by RHLIVERSE</span>
-        </footer>
+
       </div>
 
       {/* Contextual Right Inspector */}
       <RightInspector key={authUser?.id ?? 'guest'} />
 
-      {/* Mobile Floating Quick Capture Button */}
-      <button
-        type="button"
-        className="mobile-capture-fab"
-        onClick={() => setDestination('capture')}
-        aria-label="Quick Capture"
-        title="Quick Capture"
-      >
-        <Plus size={22} />
-      </button>
+      {!mobileNavOpen&&!inspectorOpen&&!['studio','capture','lens','focus'].includes(destination)&&<button className="mobile-capture-fab" onClick={()=>setDestination('capture')} aria-label="New note"><Plus size={20}/> New {tTerm('note').toLocaleLowerCase()}</button>}
 
       {/* Command Palette */}
       <CommandPalette />
@@ -474,7 +483,7 @@ export default function App() {
     window.addEventListener('popstate', update);
     return () => window.removeEventListener('popstate', update);
   }, []);
-  if (path === '/') return <React.Suspense fallback={null}><Landing /></React.Suspense>;
+
   return (
     <WorkspaceProvider>
       {path === '/relay' ? (

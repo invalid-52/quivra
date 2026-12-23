@@ -4,7 +4,7 @@ import DOMPurify from 'dompurify';
 import hljs from 'highlight.js/lib/core';
 import {
   ArrowUpRight,
-  Radio,
+  ArrowLeftRight,
   Send,
   Inbox,
   Clock3,
@@ -437,7 +437,7 @@ function RelaySession({ ownerId, lensEnabled, createItem }: SessionProps) {
         />
       </label>
       <small>
-        Anyone with the code and any required password can save a copy. Keep
+        {password ? 'Anyone with the code and password can save a copy.' : 'Anyone with the code can read this and save a copy.'} Keep
         credentials and sensitive personal information out of a Relay.
       </small>
     </aside>
@@ -446,7 +446,7 @@ function RelaySession({ ownerId, lensEnabled, createItem }: SessionProps) {
     <main className="relay-page">
       <header>
         <a href="/" className="relay-brand">
-          <img src="/assets/brand/quivra-mark.svg" alt="" />
+          <img src={document.documentElement.dataset.mode==='night'?'/assets/brand/quivra-reverse.svg':'/assets/brand/quivra.svg'} alt="" />
           QUIVRA
         </a>
         <a href="/today">
@@ -454,15 +454,17 @@ function RelaySession({ ownerId, lensEnabled, createItem }: SessionProps) {
         </a>
       </header>
       <section className="relay-intro">
-        <Radio size={34} />
+
         <div>
-          <h1>QUIVRA Relay</h1>
+          <h1>QUIVRA Relay<i aria-hidden="true">.</i></h1>
           <p>Capture here. Retrieve anywhere.</p>
         </div>
       </section>
+      <div className="relay-desk" data-postcard={mode==='retrieve' && !received}>
+      <div className="relay-letter">
       <nav aria-label="Relay modes">
-        {(['create', 'retrieve', 'manage'] as const).map((m, i) => {
-          const Icon = [Send, Inbox, Clock3][i];
+        {(['retrieve', 'create', 'manage'] as const).map((m, i) => {
+          const Icon = [Inbox, Send, Clock3][i];
           return (
             <button
               key={m}
@@ -471,7 +473,7 @@ function RelaySession({ ownerId, lensEnabled, createItem }: SessionProps) {
               onClick={() => changeMode(m)}
             >
               <Icon size={16} />
-              {['Create Relay', 'Retrieve Relay', 'My Relays'][i]}
+              {['Retrieve Relay', 'Create Relay', 'My Relays'][i]}
             </button>
           );
         })}
@@ -947,6 +949,7 @@ function RelaySession({ ownerId, lensEnabled, createItem }: SessionProps) {
             aria-label="Relay sharing details"
           >
             <h2>Ready to share</h2>
+            <Send className="relay-flight" size={24} aria-hidden="true"/>
             <output className="relay-code">{shared}</output>
             <div className="relay-row">
               <button onClick={() => void copy(shared)}>Copy code</button>
@@ -980,6 +983,13 @@ function RelaySession({ ownerId, lensEnabled, createItem }: SessionProps) {
             />
           </label>
         )}
+      </div>
+      </div>
+      {mode==='retrieve' && !received && <aside className="relay-postcard">
+        <img src="/assets/art/tide-960.webp" alt=""/>
+        <div><span><ArrowLeftRight size={15}/> One small handoff</span>
+        <p>From one desk<br/>to <em>another.</em></p></div>
+      </aside>}
       </div>
       <footer>Crafted by RHLIVERSE</footer>
     </main>

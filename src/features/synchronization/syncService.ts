@@ -694,41 +694,74 @@ export async function resolveConflictChoice(
   void client;
 }
 
-export async function migrateGuestDataToAccount(userId: string, workspaceId: string): Promise<number> {
-  const guestSnap = await loadWorkspaceSnapshot('guest');
-  if (
-    guestSnap.items.length === 0 &&
-    guestSnap.collections.length === 0 &&
-    guestSnap.flashcards.length === 0 &&
-    guestSnap.capsules.length === 0
-  ) {
-    return 0;
-  }
+// The guest copy stays intact. Scope new IDs to the account so imports on a shared
+// device cannot collide across owners. Respect earlier imports as well.
+export function guestCopyId(userId: string, id: string): string {
+  return toCloudUuid('guest-copy/' + userId + '/' + id);
+}
 
-  for (const col of guestSnap.collections) {
-    await putCollection(col, { skipQueue: false, scope: userId });
-  }
-  for (const item of guestSnap.items) {
-    await putItem(item, { skipQueue: false, scope: userId });
-  }
-  for (const lnk of guestSnap.links) {
-    await putLink(lnk, { skipQueue: false, scope: userId });
-  }
-  for (const rev of guestSnap.revisions) {
-    await putRevision(rev, { skipQueue: false, scope: userId });
-  }
-  for (const fc of guestSnap.flashcards) {
-    await putFlashcard(fc, { skipQueue: false, scope: userId });
-  }
-  for (const log of guestSnap.reviewLogs) {
-    await putReviewLog(log, { skipQueue: false, scope: userId });
-  }
-  for (const cap of guestSnap.capsules) {
-    await putCapsule(cap, { skipQueue: false, scope: userId });
-  }
-
-  await flushSyncQueue(userId, workspaceId);
-  return guestSnap.items.length;
+export async function migrateGuestDataToAccount(userId: string): Promise<number> {
+  if (!userId || userId === 'guest') throw new Error('Sign in to import your guest workspace.');
+  const guest = await loadWorkspaceSnapshot('guest');
+  return dexieDb.transaction('rw', dexieDb.tables, async () => {
+    const current = await loadWorkspaceSnapshot(userId);
+    const opts = {scope:userId};
+    function index(rows: {id:string}[]) {
+      const present = new Set(rows.map(row=>row.id));
+      const ref = (id: string) => present.has(id) ? id : present.has(toCloudUuid(id)) ? toCloudUuid(id) : guestCopyId(userId,id);
+      return { ref, fresh:(id:string)=>!present.has(ref(id)) };
+    }
+    const folders = index(current.collections);
+    const notes = index(current.items);
+    const links = index(current.links);
+    const files = index(current.attachments);
+    const revisions = index(current.revisions);
+    const cards = index(current.flashcards);
+    const reviews = index(current.reviewLogs);
+    const capsules = index(current.capsules);
+    const searches = index(current.savedSearches);
+    const templates = index(current.templates);
+    const itemId = (id?:string) => id ? notes.ref(id) : undefined;
+    let count=0;
+    for (const col of guest.collections) if (folders.fresh(col.id)) {
+      await putCollection({...col, id:folders.ref(col.id), parentId:col.parentId && folders.ref(col.parentId)},opts);
+    }
+    for (const item of guest.items) if (notes.fresh(item.id)) {
+      const promoted = item.incubator?.promotedCollectionId;
+      await putItem({...item, id:notes.ref(item.id),
+        collectionId:item.collectionId && folders.ref(item.collectionId),
+        attachmentIds:item.attachmentIds.map(files.ref),
+        incubator:promoted && item.incubator ? {...item.incubator, promotedCollectionId:folders.ref(promoted)} : item.incubator,
+      },opts);
+      count++;
+    }
+    for (const link of guest.links) if (links.fresh(link.id)) {
+      await putLink({...link,id:links.ref(link.id),sourceId:notes.ref(link.sourceId),targetId:notes.ref(link.targetId)},opts);
+    }
+    for (const rev of guest.revisions) if (revisions.fresh(rev.id)) {
+      await putRevision({...rev,id:revisions.ref(rev.id),itemId:notes.ref(rev.itemId)},opts);
+    }
+    for (const file of guest.attachments) if (files.fresh(file.id) && file.dataUrl) {
+      await putAttachment({...file,id:files.ref(file.id),itemId:itemId(file.itemId),storagePath:undefined,aiApproved:false},
+        {...opts,skipQueue:true});
+    }
+    for (const card of guest.flashcards) if (cards.fresh(card.id)) {
+      await putFlashcard({...card,id:cards.ref(card.id),itemId:itemId(card.itemId)},opts);
+    }
+    for (const review of guest.reviewLogs) if (reviews.fresh(review.id)) {
+      await putReviewLog({...review,id:reviews.ref(review.id),cardId:cards.ref(review.cardId)},opts);
+    }
+    for (const capsule of guest.capsules) if (capsules.fresh(capsule.id)) {
+      await putCapsule({...capsule,id:capsules.ref(capsule.id),itemIds:capsule.itemIds.map(notes.ref)},opts);
+    }
+    for (const search of guest.savedSearches) if (searches.fresh(search.id)) {
+      await putSavedSearch({...search,id:searches.ref(search.id)},opts);
+    }
+    for (const template of guest.templates) if (!template.isBuiltIn && templates.fresh(template.id)) {
+      await putTemplate({...template,id:templates.ref(template.id)},opts);
+    }
+    return count;
+  });
 }
 
 export function subscribeWorkspaceRealtime(

@@ -1,0 +1,63 @@
+.login-page{background:#050505;color:#fff;display:flex;min-height:100dvh;line-height:1.5;font:12px/1.55 var(--ui);color-scheme:dark}
+.login-page :is(h1,h2,p){margin:0;color:inherit;font:inherit}
+.login-page button,.login-brand{border:0;background:none;cursor:pointer;font:inherit;color:white;padding:0;text-decoration:none}
+.login-page button:hover{text-decoration:underline}
+.login-page>aside,.login-page>section{display:flex;flex-direction:column;justify-content:center;align-items:center;padding:48px;min-width:0}
+.login-page>aside{width:50%;isolation:isolate;position:relative;align-items:flex-start;border-right:1px solid #ffffff0f;background:#080809 url(/assets/art/ridge-portrait.webp) center/cover}
+.login-brand,.login-page footer,.login-intro>div,.login-intro>p{border:1px solid #ffffff17;background:#000a;backdrop-filter:blur(12px);border-radius:99px;display:flex;align-items:center;gap:10px;padding:6px 14px;font-weight:700}
+.login-brand i{border-radius:50%;width:20px;height:20px;background:radial-gradient(#f97316 1px,black 1px 3px,white 3px)}
+.login-intro{max-width:448px;margin:auto 0;padding:32px 0}
+.login-intro>div{display:grid;gap:8px;background:#000b;padding:24px;border-radius:16px;margin-bottom:24px}
+.login-intro strong{color:#fb923c;font:700 10px var(--code);letter-spacing:.1em;text-transform:uppercase}
+.login-page :is(h1,h2){font:700 clamp(24px,2.4vw,30px)/1.25 var(--ui);letter-spacing:-.03em}
+.login-intro>div p{color:#d4d4d8;font-size:14px}
+.login-intro>p{margin-top:8px;border-radius:12px;padding:12px;font-weight:400;gap:12px;color:#e4e4e7}
+.login-intro b{border-radius:50%;background:#fff2;display:grid;place-items:center;min-width:24px;height:24px;font:12px var(--code)}
+.login-intro p:nth-child(3) b{background:#f59e0b33;color:#fcd34d}
+.login-intro p:last-child b{background:#f9731633;color:#fb923c}
+.login-page footer{color:#ccc;font-size:10px;font-weight:400;padding:4px 12px}
+.login-page>section{background:#080809;flex:1}
+.login-page section>div{width:min(448px,100%);display:grid;grid-template-columns:100%;gap:20px;color:#aaaab3}
+.login-page section small{display:none}
+.login-page h1{color:white;margin-bottom:6px}
+.login-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.login-options button,.login-page input{display:flex;align-items:center;justify-content:center;gap:8px;font:inherit;color:#f4f4f5;min-height:42px;border-radius:12px;padding:10px 12px!important;background:#111113!important;border:1px solid #ffffff14!important;width:100%;min-width:0}
+.login-options button:hover{background:#19191c!important}
+.login-divider{display:flex;align-items:center;gap:12px;font:10px var(--code);letter-spacing:.1em}
+.login-divider:before,.login-divider:after{content:'';height:1px;background:#ffffff17;flex:1}
+.login-page [role=alert]{background:#401b1f;border:1px solid #813334;border-radius:12px;color:#ffbcaa;padding:10px;text-align:left}
+.login-page form{display:grid;gap:14px}
+.login-page label{display:block;color:#e4e4e7;font-size:12px}
+.login-page input{margin-top:4px}
+.login-password{position:relative}
+.login-password input{padding-right:44px!important}
+.login-password button{position:absolute;bottom:0;right:0;width:42px;height:42px;color:#bfbfc8}
+.login-page form>button{justify-self:end}
+.login-page form>button[type=submit]{border-radius:12px;background:white;color:#080809;display:flex;justify-content:center;align-items:center;gap:8px;width:100%;font-weight:700;min-height:44px}
+.login-page section>div>p{text-align:center}
+@media(max-width:1023px){.login-page>aside{width:48%}.login-page>section{padding:32px}}
+@media(max-width:767px){
+  .login-page{flex-direction:column}
+  .login-page>aside{
+    width:100%;
+    min-height:clamp(100px,21svh,196px);
+    padding:20px 24px;
+    justify-content:flex-start;
+    background-position:center 14%;
+    border:0;
+  }
+  .login-intro,.login-page aside footer{display:none}
+  .login-page>section{padding:28px 24px max(24px,env(safe-area-inset-bottom))}
+  .login-page section small{display:block;text-align:center}
+  .login-page input{font-size:16px}
+}
+@media(max-width:860px){
+  .login-options:has(button){grid-template-columns:minmax(0,1.09fr) minmax(0,1fr);gap:8px}
+  .login-options button{gap:6px!important;padding-inline:4px!important;min-height:44px}
+}
+@media(max-width:369px){.login-page .login-options,.login-options:has(button){grid-template-columns:100%}}
+
+.login-page section a{color:white}
+.login-privacy{padding:12px;border-radius:12px;background:#0d0d0f;color:#d4d4d8;border:1px solid #ffffff14}
+.login-page button:disabled{opacity:.65;cursor:not-allowed}
+.login-page :focus-visible{outline:2px solid #fb923c;outline-offset:3px}

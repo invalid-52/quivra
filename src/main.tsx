@@ -8,8 +8,10 @@ import '@fontsource/inter/500.css';
 import '@fontsource/inter/600.css';
 import '@fontsource/jetbrains-mono/400.css';
 import '@fontsource/jetbrains-mono/500.css';
+import './styles/paper.css';
 import './styles/tokens.css';
 import './styles/global.css';
+import './styles/workspace.css';
 import Landing from './features/landing/Landing';
 
 const App = lazy(() => import('./app/App'));

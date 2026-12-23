@@ -1,3 +1,4 @@
+import { version as appVersion } from '../../package.json';
 import type {
   KnowledgeItem,
   QuivraBackupBundle,
@@ -5,7 +6,11 @@ import type {
 } from '../types/quivra';
 import { generateId } from '../utils/ids';
 import { MAX_IMPORT_BYTES, validateExternalUrl } from '../utils/security';
+import { dexieDb } from './dexieDb';
 import {
+  getActiveAccountScope,
+  importLegacyIdbIfNeeded,
+  loadWorkspaceSnapshot,
   putAttachment,
   putCapsule,
   putCollection,
@@ -45,7 +50,7 @@ export function buildBackupBundle(snapshot: WorkspaceSnapshot): QuivraBackupBund
     format: 'quivra-atlas-backup',
     schemaVersion: 1,
     exportedAt: Date.now(),
-    appVersion: '2.0.0',
+    appVersion,
     data: {
       items: snapshot.items,
       collections: snapshot.collections,
@@ -153,6 +158,13 @@ export function inspectBackupFileContent(
     }
 
     const item = { ...rawItem } as KnowledgeItem;
+    if (!item.id.trim() || typeof item.title !== 'string' || typeof item.content !== 'string' ||
+        !Array.isArray(item.tags) || item.tags.some(t => typeof t !== 'string') ||
+        (item.url !== undefined && typeof item.url !== 'string')) {
+      warnings.push('Skipped an invalid note.');
+      continue;
+    }
+    item.attachmentIds = Array.isArray(item.attachmentIds) ? item.attachmentIds.filter(id => typeof id === 'string') : [];
     if (item.url) {
       const check = validateExternalUrl(item.url);
       if (!check.valid || !check.sanitizedUrl) {
@@ -175,7 +187,7 @@ export function inspectBackupFileContent(
     format: 'quivra-atlas-backup',
     schemaVersion: candidate.schemaVersion ?? 1,
     exportedAt: candidate.exportedAt ?? Date.now(),
-    appVersion: candidate.appVersion ?? '2.0.0',
+    appVersion: candidate.appVersion ?? appVersion,
     data: {
       items: sanitizedItems,
       collections: Array.isArray(candidate.data.collections) ? candidate.data.collections : [],
@@ -191,6 +203,9 @@ export function inspectBackupFileContent(
     },
   };
 
+  if (normalizedBundle.data.attachments.some(file => file?.storagePath && !file.dataUrl)) {
+    warnings.push('Cloud-only files must be accessed from the original private vault. Their contents are not in this backup.');
+  }
   return {
     valid: true,
     errors,
@@ -210,79 +225,89 @@ export function inspectBackupFileContent(
   };
 }
 
+function planRows<T extends {id: string}>(incoming: T[], current: T[], policy: DuplicatePolicy) {
+  const used = new Set(current.map(row => row.id));
+  const mapping = new Map<string, string>();
+  const rows: T[] = [];
+  for (const row of incoming) {
+    if (!row || typeof row.id !== 'string' || !row.id.trim() || mapping.has(row.id)) {
+      throw new Error('Missing or repeated ID in backup.');
+    }
+    const duplicate = used.has(row.id);
+    const id = duplicate && policy === 'keep-both' ? generateId() : row.id;
+    mapping.set(row.id, id);
+    if (!duplicate || policy !== 'skip') rows.push({...row, id});
+  }
+  return {rows, map: (id: string) => mapping.get(id) ?? id};
+}
+
 export async function applyBackupRestore(
   bundle: QuivraBackupBundle,
   policy: DuplicatePolicy,
   existingItems: KnowledgeItem[],
   restorePreferences: boolean,
 ): Promise<{ importedItems: number; skippedItems: number }> {
-  const existingIds = new Set(existingItems.map((i) => i.id));
-  const idRemap = new Map<string, string>();
-  let importedItems = 0;
-  let skippedItems = 0;
-
-  for (const item of bundle.data.items) {
-    const exists = existingIds.has(item.id);
-    if (exists && policy === 'skip') {
-      skippedItems++;
-      continue;
+  const scope = getActiveAccountScope();
+  const opts = {scope};
+  await importLegacyIdbIfNeeded();
+  return dexieDb.transaction('rw', dexieDb.tables, async () => {
+    // Recheck all IDs under the same lock that protects the writes and sync queue.
+    const current = await loadWorkspaceSnapshot(scope);
+    const data = bundle.data;
+    const notes = planRows(data.items, [...current.items, ...existingItems], policy);
+    const collections = planRows(data.collections, current.collections, policy);
+    const cards = planRows(data.flashcards, current.flashcards, policy);
+    const capsules = planRows(data.capsules, current.capsules, policy);
+    const localFiles = data.attachments.filter(file => file.dataUrl && /^data:[^,]*;base64,[a-z0-9+/]*={0,2}$/i.test(file.dataUrl));
+    const files = planRows(localFiles, current.attachments, policy);
+    const fileIds = new Set([...current.attachments, ...files.rows].map(file => file.id));
+    const existingFiles = new Map(current.attachments.map(file => [file.id, file]));
+    for (const col of collections.rows) {
+      await putCollection({...col, parentId: col.parentId && collections.map(col.parentId)}, opts);
     }
-    if (exists && policy === 'keep-both') {
-      const nextId = generateId();
-      idRemap.set(item.id, nextId);
-      await putItem({ ...item, id: nextId });
-      importedItems++;
-    } else {
-      await putItem(item);
-      importedItems++;
+    for (const item of notes.rows) {
+      const promoted = item.incubator?.promotedCollectionId;
+      await putItem({
+        ...item,
+        collectionId: item.collectionId && collections.map(item.collectionId),
+        incubator: promoted ? {...item.incubator!, promotedCollectionId: collections.map(promoted)} : item.incubator,
+        attachmentIds: item.attachmentIds.map(files.map).filter(id => fileIds.has(id)),
+      }, opts);
     }
-  }
-
-  const remap = (id: string) => idRemap.get(id) ?? id;
-
-  for (const col of bundle.data.collections) {
-    await putCollection(col);
-  }
-  for (const lnk of bundle.data.links) {
-    await putLink({
-      ...lnk,
-      sourceId: remap(lnk.sourceId),
-      targetId: remap(lnk.targetId),
-    });
-  }
-  for (const rev of bundle.data.revisions) {
-    await putRevision({ ...rev, itemId: remap(rev.itemId) });
-  }
-  for (const att of bundle.data.attachments) {
-    await putAttachment({
-      ...att,
-      itemId: att.itemId ? remap(att.itemId) : undefined,
-    });
-  }
-  for (const fc of bundle.data.flashcards) {
-    await putFlashcard({
-      ...fc,
-      itemId: fc.itemId ? remap(fc.itemId) : undefined,
-    });
-  }
-  for (const log of bundle.data.reviewLogs) {
-    await putReviewLog(log);
-  }
-  for (const cap of bundle.data.capsules) {
-    await putCapsule({
-      ...cap,
-      itemIds: cap.itemIds.map(remap),
-    });
-  }
-  for (const ss of bundle.data.savedSearches) {
-    await putSavedSearch(ss);
-  }
-  for (const tpl of bundle.data.templates) {
-    await putTemplate(tpl);
-  }
-  if (restorePreferences && bundle.data.preferences) {
-    await savePreferences(bundle.data.preferences);
-  }
-
-  return { importedItems, skippedItems };
+    for (const link of planRows(data.links, current.links, policy).rows) {
+      await putLink({...link, sourceId: notes.map(link.sourceId), targetId: notes.map(link.targetId)}, opts);
+    }
+    for (const rev of planRows(data.revisions, current.revisions, policy).rows) {
+      await putRevision({...rev, itemId: notes.map(rev.itemId)}, opts);
+    }
+    for (const file of files.rows) {
+      // Never let an imported storage path or AI approval authorize a remote operation.
+      if (existingFiles.get(file.id)?.storagePath) continue;
+      await putAttachment({...file, itemId: file.itemId && notes.map(file.itemId), storagePath: undefined, aiApproved: false}, opts);
+    }
+    for (const card of cards.rows) {
+      await putFlashcard({...card, itemId: card.itemId && notes.map(card.itemId)}, opts);
+    }
+    for (const log of planRows(data.reviewLogs, current.reviewLogs, policy).rows) {
+      await putReviewLog({...log, cardId: cards.map(log.cardId)}, opts);
+    }
+    for (const cap of capsules.rows) {
+      await putCapsule({...cap, itemIds: cap.itemIds.map(notes.map)}, opts);
+    }
+    for (const search of planRows(data.savedSearches, current.savedSearches, policy).rows) {
+      await putSavedSearch(search, opts);
+    }
+    for (const template of planRows(data.templates, current.templates, policy).rows) {
+      await putTemplate(template, opts);
+    }
+    if (restorePreferences && data.preferences) {
+      const active = data.preferences.activeCapsuleId;
+      await savePreferences({
+        ...current.preferences, ...data.preferences, ai: current.preferences.ai,
+        activeCapsuleId: active && capsules.map(active),
+      }, opts);
+    }
+    if (getActiveAccountScope() !== scope) throw new Error('Account changed during restore.');
+    return {importedItems: notes.rows.length, skippedItems: data.items.length - notes.rows.length};
+  });
 }

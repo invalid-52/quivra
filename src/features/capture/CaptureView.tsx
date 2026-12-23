@@ -29,17 +29,17 @@ export function CaptureView() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       <div>
-        <h2 style={{ fontSize: '1.35rem', fontWeight: 700 }}>Universal Capture Engine</h2>
+        <h2 style={{ fontSize: '1.35rem', fontWeight: 700 }}>Quick Capture</h2>
         <p style={{ color: 'var(--text-muted)', fontSize: '0.88rem', marginTop: 4 }}>
-          Instant, frictionless intake. Use slash commands (<code style={{ fontFamily: 'var(--font-mono)' }}>/idea /task /snippet</code>),{' '}
-          <code style={{ fontFamily: 'var(--font-mono)' }}>#tags</code>, <code style={{ fontFamily: 'var(--font-mono)' }}>@collection</code>, or drop files directly.
+          Type a thought, drop a file or use a shortcut (<code style={{ fontFamily: 'var(--font-mono)' }}>/idea /task /snippet</code>),{' '}
+          <code style={{ fontFamily: 'var(--font-mono)' }}>#tags</code>, <code style={{ fontFamily: 'var(--font-mono)' }}>@collection</code>, or a date.
         </p>
       </div>
 
       <QuickCaptureBar defaultStatus="inbox" />
 
       <section>
-        <div className="section-heading">Reality Integration Templates</div>
+        <div className="section-heading">Start from a template</div>
         <div className="split-3">
           {templates.slice(0, 6).map((tpl) => (
             <button

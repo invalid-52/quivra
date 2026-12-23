@@ -1,4 +1,6 @@
 import {shareSnapshot} from '../relay/relay';
+import {ResumeThread} from '../threads/Connections';
+import {forgetPlace, resolveSources} from '../threads/threadState';
 import React, { useMemo, useState } from 'react';
 import { Copy, FolderPlus, Layers, Play, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useWorkspace } from '../../app/WorkspaceContext';
@@ -7,6 +9,7 @@ import { KnowledgeCard } from '../../components/KnowledgeCard';
 export function CollectionsView() {
   const {
     items,
+    authUser,
     collections,
     capsules,
     templates,
@@ -148,7 +151,7 @@ export function CollectionsView() {
 
           {collections.length === 0 ? (
             <div className="atlas-card" style={{ textAlign: 'center', padding: '42px 20px' }}>
-              <img src="/assets/illustrations/collection-empty.svg" alt="" style={{ width: 220, margin: '0 auto 12px', display: 'block' }} />
+              <img className="paper-empty" src="/assets/art/tide-960.webp" alt="" style={{ width: 220, margin: '0 auto 12px', display: 'block' }} />
               <h3>No {tTerm('collections')} Yet</h3>
               <p style={{ color: 'var(--text-muted)', fontSize: '0.86rem', marginTop: 4 }}>
                 Create your first thematic space above to group notes, links, and projects.
@@ -274,9 +277,7 @@ export function CollectionsView() {
           <div className="split-2">
             {capsules.map((cap) => {
               const isActive = preferences.activeCapsuleId === cap.id;
-              const resolvedItems = cap.itemIds
-                .map((id) => activeItems.find((i) => i.id === id))
-                .filter(Boolean);
+              const resolvedItems = resolveSources(cap, items);
               return (
                 <div
                   key={cap.id}
@@ -317,7 +318,11 @@ export function CollectionsView() {
                         type="button"
                         className="icon-btn"
                         style={{ width: 30, height: 30 }}
-                        onClick={() => void deleteCapsule(cap.id)}
+                        onClick={async () => {
+                          if (!window.confirm('Delete this capsule? Its notes will be kept.')) return;
+                          await deleteCapsule(cap.id);
+                          forgetPlace(authUser?.id ?? 'guest', cap.id);
+                        }}
                         aria-label="Delete capsule"
                       >
                         <Trash2 size={13} />
@@ -325,6 +330,7 @@ export function CollectionsView() {
                     </div>
                   </div>
 
+                  <ResumeThread capsule={cap} />
                   {relayCapsule === cap.id && (
                     <fieldset className="capsule-share">
                       <legend>Choose what to include with the capsule description</legend>

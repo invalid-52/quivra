@@ -21,6 +21,7 @@ export async function uploadAttachmentToVault(
     userId: string;
     workspaceId: string;
     itemId?: string;
+    attachmentId?: string;
     aiApproved?: boolean;
   },
 ): Promise<AttachmentRecord> {
@@ -30,7 +31,7 @@ export async function uploadAttachmentToVault(
   }
 
   const client = requireSupabase();
-  const attId = generateId();
+  const attId = options.attachmentId ? toCloudUuid(options.attachmentId) : generateId();
   const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
   const storagePath = `${options.userId}/${options.workspaceId}/${attId}-${safeName}`;
   const extractedText = await extractSafeLocalText(file);
@@ -85,9 +86,10 @@ export async function createVaultSignedUrl(storagePath: string, expiresInSeconds
 }
 
 export async function deleteVaultAttachment(id: string, storagePath?: string): Promise<void> {
-  if (!supabase) return;
-  if (storagePath) {
-    await supabase.storage.from(VAULT_BUCKET).remove([storagePath]);
-  }
-  await supabase.from('attachments').update({ deleted_at: new Date().toISOString() }).eq('id', toCloudUuid(id));
+  if (!storagePath) return;
+  const client = requireSupabase();
+  const {error} = await client.storage.from(VAULT_BUCKET).remove([storagePath]);
+  if (error) throw error;
+  await client.from('attachments').update({deleted_at:new Date().toISOString()})
+    .eq('id',toCloudUuid(id)).eq('storage_path',storagePath).select('id').single().throwOnError();
 }

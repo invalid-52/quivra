@@ -37,6 +37,7 @@ export interface BuildGraphOptions {
   depth: 1 | 2;
   maxNodes: number;
   includeSuggested: boolean;
+  includeMembership?: boolean;
   searchQuery: string;
 }
 
@@ -47,10 +48,12 @@ export function buildKnowledgeGraph(
   preferences: WorkspacePreferences,
   options: BuildGraphOptions,
 ): { nodes: GraphNode[]; edges: GraphEdge[]; totalCandidates: number } {
-  const activeItems = items.filter((i) => i.status !== 'trashed' && i.status !== 'archived');
+  const activeItems = items.filter((i) => i.status !== 'trashed' && i.status !== 'archived' && !i.deletedAt);
+  const query = options.searchQuery.trim().toLowerCase();
   const afterMs = options.afterDate ? Date.parse(options.afterDate) : NaN;
 
   let filtered = activeItems.filter((item) => {
+    if (query && ![item.title, ...item.tags.map(tag => '#' + tag)].some(s => s.toLowerCase().includes(query))) return false;
     if (options.typeFilter !== 'all' && item.type !== options.typeFilter) return false;
     if (options.collectionFilter !== 'all' && item.collectionId !== options.collectionFilter) return false;
     if (!Number.isNaN(afterMs) && item.createdAt < afterMs) return false;
@@ -61,7 +64,9 @@ export function buildKnowledgeGraph(
 
   // For Orbit mode or focused graph, restrict to neighborhood of focusItemId
   const explicitNeighbors = new Map<string, Set<string>>();
+  const allowed = new Set(filtered.map(i => i.id));
   for (const l of links) {
+    if (!allowed.has(l.sourceId) || !allowed.has(l.targetId)) continue;
     if (!explicitNeighbors.has(l.sourceId)) explicitNeighbors.set(l.sourceId, new Set());
     if (!explicitNeighbors.has(l.targetId)) explicitNeighbors.set(l.targetId, new Set());
     explicitNeighbors.get(l.sourceId)!.add(l.targetId);
@@ -128,7 +133,7 @@ export function buildKnowledgeGraph(
   // Add Synapse-suggested edges for the focused item (or top items) when enabled
   if (options.includeSuggested && preferences.synapseEnabled && visibleItems.length > 1) {
     const dismissed = new Set(preferences.dismissedSuggestions);
-    const anchors = centerItem ? [centerItem, ...visibleItems.slice(0, 6)] : visibleItems.slice(0, 6);
+    const anchors = visibleItems.slice(0, 6);
     const seenPairs = new Set<string>();
     for (const anchor of anchors) {
       const sugs = computeSynapseSuggestionsForItem(anchor, visibleItems, links, collections, dismissed, 3);
@@ -143,8 +148,24 @@ export function buildKnowledgeGraph(
           target: s.targetId,
           kind: 'suggested',
           label: 'Synapse suggestion',
-          reason: s.reasons.join(' · '),
+          reason: s.sharedTags.length ? 'Both tagged ' + s.sharedTags.slice(0, 3).join(', ') + '.' : s.reasons.join(' · '),
         });
+      }
+    }
+    // Keep larger maps sparse. Each tag forms a chain instead of a complete graph.
+    const previousByTag = new Map<string, string>();
+    for (const item of visibleItems) {
+      for (const tag of item.tags) {
+        const lower = tag.trim().toLowerCase();
+        const prev = previousByTag.get(lower);
+        previousByTag.set(lower, item.id);
+        if (!lower || !prev || prev === item.id || explicitNeighbors.get(prev)?.has(item.id)) continue;
+        const pair = [prev, item.id].sort().join('::');
+        if (!dismissed.has(pair) && !seenPairs.has(pair)) {
+          seenPairs.add(pair);
+          edges.push({id: 'sug_' + pair, kind: 'suggested', source: prev, target: item.id,
+            label: 'Shared tag', reason: 'Both tagged ' + tag + '.'});
+        }
       }
     }
   }
@@ -155,6 +176,29 @@ export function buildKnowledgeGraph(
   const cy = height / 2;
 
   const nodes: GraphNode[] = [];
+  function appendCollections(points: GraphNode[]) {
+    if (!options.includeMembership) return;
+    const grouped = new Map<string, GraphNode[]>();
+    for (const n of points) {
+      const id = n.item?.collectionId;
+      if (!id) continue;
+      if (!grouped.has(id)) grouped.set(id, []);
+      grouped.get(id)!.push(n);
+    }
+    for (const collection of collections) {
+      const members = grouped.get(collection.id);
+      if (!members) continue;
+      const x = members.reduce((sum, p) => sum + p.x, 0) / members.length;
+      const y = members.reduce((sum, p) => sum + p.y, 0) / members.length;
+      points.push({id: collection.id, kind: 'collection', collection, label: collection.name,
+        color: collection.color, shape: 'hexagon', x: Math.min(width - 90, x + 70),
+        y: Math.max(35, y - 90), radius: 17, degree: members.length});
+      for (const child of members) {
+        edges.push({id: 'hier_' + collection.id + '_' + child.id, kind: 'collection-member',
+          source: collection.id, target: child.id, label: 'contains'});
+      }
+    }
+  }
 
   if (options.perspective === 'hierarchy') {
     const usedCols = collections.filter((c) => visibleItems.some((i) => i.collectionId === c.id));
@@ -212,7 +256,7 @@ export function buildKnowledgeGraph(
           source: item.collectionId,
           target: item.id,
           kind: 'collection-member',
-          label: 'member',
+          label: 'contains',
         });
       }
     });
@@ -250,6 +294,7 @@ export function buildKnowledgeGraph(
       const angle = (idx / Math.max(1, ring2.length)) * Math.PI * 2;
       placeItem(it, cx + Math.cos(angle) * 265, cy + Math.sin(angle) * 225);
     });
+    appendCollections(nodes);
     return { nodes, edges, totalCandidates };
   }
 
@@ -288,6 +333,7 @@ export function buildKnowledgeGraph(
         item,
       });
     });
+    appendCollections(nodes);
     return { nodes, edges, totalCandidates };
   }
 
@@ -311,6 +357,18 @@ export function buildKnowledgeGraph(
     };
   });
 
+  // Use the print's fixed points on sparse maps to keep labels clear of each other.
+  if (simNodes.length <= 7) {
+    const slots = [[25, 20], [75, 20], [82, 56], [70, 82], [26, 81], [18, 51]];
+    const order = [[], [1], [0, 3], [0, 2, 4], [0, 1, 3, 4], [0, 1, 2, 3, 4], [0, 1, 2, 3, 4, 5]];
+    simNodes.forEach((n, i) => {
+      const [x, y] = i ? slots[order[simNodes.length - 1][i - 1]] : [50, 48];
+      n.x = x * width / 100;
+      n.y = y * height / 100;
+    });
+    appendCollections(simNodes);
+    return {nodes: simNodes, edges, totalCandidates};
+  }
   const nodeMap = new Map(simNodes.map((n) => [n.id, n]));
   const iterations = simNodes.length > 120 ? 40 : 75;
 
@@ -363,5 +421,6 @@ export function buildKnowledgeGraph(
     }
   }
 
+  appendCollections(simNodes);
   return { nodes: simNodes, edges, totalCandidates };
 }

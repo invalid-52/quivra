@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-test.describe('QUIVRA — The Cognitive Atlas E2E Verification', () => {
+test.describe('QUIVRA — Paper Atlas E2E Verification', () => {
   test('recovers capture and library after a first-visit offline reload', async ({page}) => {
     await page.goto('/today');
     await page.getByLabel('Capture content').waitFor();
@@ -15,7 +15,15 @@ test.describe('QUIVRA — The Cognitive Atlas E2E Verification', () => {
     await page.getByLabel('Capture content').fill('Offline field notebook');
     await page.locator('section[aria-label="Universal Capture Composer"] button.btn-primary').click();
     await page.getByRole('button', {name:'Library',exact:true}).click();
-    await expect(page.getByRole('heading', {name:'Offline field notebook'})).toBeVisible();
+    const record=page.getByRole('heading',{name:'Offline field notebook'});
+    await expect(record).toBeVisible();
+    await record.click();
+    await page.getByRole('button',{name:'Open in Studio'}).click();
+    const editor=page.getByLabel('Markdown editor');
+    await editor.fill('Written on the first offline visit');
+    await expect(page.getByLabel('Note save status')).toHaveText('Saved');
+    await page.reload();
+    await expect(editor).toHaveValue('Written on the first offline visit');
   });
   test('legacy migration, all knowledge types, persistence across reload, graph, theme, and zero console errors', async ({ page }) => {
     const consoleErrors: string[] = [];
@@ -57,7 +65,7 @@ test.describe('QUIVRA — The Cognitive Atlas E2E Verification', () => {
     await expect(page.getByRole('heading', { name: 'Legacy Second Brain Note Preserved' })).toBeVisible();
 
     // Create items of multiple supported types in Capture
-    await page.getByRole('button', { name: /^Capture$/i }).first().click();
+    await page.getByRole('button', { name: /^New note$/i }).first().click();
 
     const typesToCreate: [string, string][] = [
       ['Note', 'E2E Note Title #e2e'],
@@ -111,6 +119,7 @@ test.describe('QUIVRA — The Cognitive Atlas E2E Verification', () => {
     await page.getByRole('button', { name: /Accessible List/i }).click();
 
     // Verify Collections & Context Capsules
+    await page.getByRole('button', {name:'More tools'}).click();
     await page.getByRole('button', { name: 'Collections', exact: true }).click();
     await page.getByLabel('New collection name').fill('E2E Atlas Collection');
     await page.getByRole('button', { name: /^Create$/i }).click();
@@ -127,16 +136,19 @@ test.describe('QUIVRA — The Cognitive Atlas E2E Verification', () => {
     await expect(page.getByText('Recall Engine')).toBeVisible();
 
     await page.getByRole('button', { name: /^Cognitive Lens$/i }).click();
-    await expect(page.getByText(/Cognitive Lens — QUIVRA Intelligence/i)).toBeVisible();
+    await expect(page.getByRole('heading', {name:/What would you like to explore/i})).toBeVisible();
 
     await page.getByRole('button', { name: /^Sync & Vault$/i }).click();
     await expect(page.getByText('Protected Cloud Route')).toBeVisible();
     await expect(page.getByRole('button', { name: /Continue with Google/i })).toBeVisible();
 
     await page.getByRole('button', { name: /^Account$/i }).click();
-    await expect(page.getByText('Account & Cloud Identity')).toBeVisible();
+    await expect(page.getByText('Welcome to QUIVRA')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Continue with Google', exact: true })).toBeVisible();
 
+    await page.getByRole('button', {name:'Continue as guest'}).click();
+    const more = page.getByRole('button', {name:'More tools'});
+    if (await more.getAttribute('aria-expanded')==='false') await more.click();
     await page.getByRole('button', { name: /^Focus$/i }).click();
     await expect(page.getByText('Focus Environment')).toBeVisible();
 
@@ -144,7 +156,7 @@ test.describe('QUIVRA — The Cognitive Atlas E2E Verification', () => {
     await page.getByRole('button', { name: /^Identity Studio$/i }).click();
     await page.getByText('Ivory Archive').click();
     await page.getByRole('button', { name: /Apply Changes/i }).click();
-    await expect(page.getByText('Identity & appearance settings saved.')).toBeVisible();
+    await expect(page.getByText('Preferences saved on this device.')).toBeVisible();
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('data-theme-preset', 'ivory-archive');
 
@@ -152,12 +164,12 @@ test.describe('QUIVRA — The Cognitive Atlas E2E Verification', () => {
     await page.getByRole('button', { name: /^Identity Studio$/i }).click();
     await page.getByText('Obsidian Atlas').click();
     await page.getByRole('button', { name: /Apply Changes/i }).click();
-    await expect(page.getByText('Identity & appearance settings saved.')).toBeVisible();
+    await expect(page.getByText('Preferences saved on this device.')).toBeVisible();
 
     // Verify Offline capability (simulated offline network)
     await page.context().setOffline(true);
     await page.getByRole('button', { name: /^Today$/i }).click();
-    await expect(page.getByText('Offline Local Mode')).toBeVisible();
+    await expect(page.getByText('Offline',{exact:true})).toBeVisible();
     await page.context().setOffline(false);
 
     expect(pageErrors).toEqual([]);
@@ -197,10 +209,12 @@ test.describe('QUIVRA — The Cognitive Atlas E2E Verification', () => {
   });
 
   test('/auth/callback handles OAuth error query safely and lets user return', async ({ page }) => {
-    await page.goto('/auth/callback?error=access_denied&error_description=User+cancelled+login');
-    await expect(page.getByRole('heading', { name: 'Google Sign-In Failed' })).toBeVisible();
+    await page.goto('/auth/callback?error=access_denied&error_description=Untrusted+description');
+    await expect(page.getByRole('heading', { name: 'Sign-in link failed' })).toBeVisible();
     await expect(page.getByText('User cancelled login')).toBeVisible();
+    await expect(page.getByText('Untrusted description')).toHaveCount(0);
+    await expect(page).toHaveURL(/\/auth\/callback$/);
     await page.getByRole('button', { name: /Return to Account & Guest Workspace/i }).click();
-    await expect(page.getByText('Account & Cloud Identity')).toBeVisible();
+    await expect(page.getByText('Welcome to QUIVRA')).toBeVisible();
   });
 });

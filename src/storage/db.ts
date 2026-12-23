@@ -60,9 +60,9 @@ function mergePreferences(saved?: Partial<WorkspacePreferences>): WorkspacePrefe
   return {
     ...DEFAULT_PREFERENCES,
     ...saved,
-    terminology: { ...DEFAULT_PREFERENCES.terminology, ...(saved.terminology ?? {}) },
+    terminology: { ...DEFAULT_PREFERENCES.terminology, ...(saved.terminology ?? {}), assistant:saved.terminology?.assistant || saved.ai?.assistantName || DEFAULT_PREFERENCES.terminology.assistant },
     categoryColors: { ...DEFAULT_PREFERENCES.categoryColors, ...(saved.categoryColors ?? {}) },
-    ai: { ...DEFAULT_PREFERENCES.ai, ...(saved.ai ?? {}) },
+    ai: { ...DEFAULT_PREFERENCES.ai, ...(saved.ai ?? {}), assistantName:saved.terminology?.assistant || saved.ai?.assistantName || DEFAULT_PREFERENCES.ai.assistantName },
     dashboardWidgets: saved.dashboardWidgets?.length ? saved.dashboardWidgets : DEFAULT_PREFERENCES.dashboardWidgets,
     navOrder: saved.navOrder?.length ? saved.navOrder : DEFAULT_PREFERENCES.navOrder,
   };
@@ -71,7 +71,7 @@ function mergePreferences(saved?: Partial<WorkspacePreferences>): WorkspacePrefe
 /**
  * One-time non-destructive import from earlier idb (`quivra-atlas-db`) into Dexie `guest` scope.
  */
-async function importLegacyIdbIfNeeded(): Promise<void> {
+export async function importLegacyIdbIfNeeded(): Promise<void> {
   if (legacyIdbMigrated || typeof indexedDB === 'undefined') return;
   legacyIdbMigrated = true;
 
@@ -390,8 +390,8 @@ export async function putAttachment(
     data: attachment,
     updatedAt: attachment.createdAt,
   });
-  if (!options.skipQueue) {
-    await enqueueSyncMutation('attachment', attachment.id, 'upsert', attachment, 1, scope);
+  if (attachment.storagePath && !options.skipQueue) {
+    await enqueueSyncMutation('attachment', attachment.id, 'upsert', {...attachment,dataUrl:''}, 1, scope);
   }
 }
 

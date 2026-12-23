@@ -1,440 +1,342 @@
-import { useEffect, useState } from 'react';
-import { ArrowDown, ArrowUp, Check, Download, Palette, Plus, RotateCcw, Upload } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, ArrowRight, ArrowUp, Check, Download, Folder, Inbox, Network, Plus, RotateCcw, Undo2, Upload } from 'lucide-react';
 import { useWorkspace } from '../../app/WorkspaceContext';
-import { applyThemeToDocument } from '../../utils/theme';
-import { DEFAULT_PREFERENCES, THEME_PRESETS } from '../../utils/defaults';
-import type {
-  CardStyle,
-  DensityMode,
-  EditorMode,
-  FontFamilyChoice,
-  FontScale,
-  MotionIntensity,
-  ThemePresetId,
-  WorkspacePreferences,
-} from '../../types/quivra';
+import { applyThemeToDocument, readableAccent, readPreset } from '../../utils/theme';
+import { BUILTIN_TYPE_META, DEFAULT_PREFERENCES, THEME_PRESETS } from '../../utils/defaults';
+import { destinationLabels, exportTheme, languagePresets, mergeIdentity, parseLabelChanges, readTheme, termNames, terms, validLabel, validateTerms } from '../../utils/personalLanguage';
+import type { TerminologyMap, WorkspacePreferences } from '../../types/quivra';
+import './identity.css';
+
+const scenes = { tide: 'Paper tide', ridge: 'The ascent', bloom: 'In bloom' };
+const controls = [
+  ['density', 'Spacing', {compact: 'Compact', balanced: 'Balanced', spacious: 'Spacious'}],
+  ['fontScale', 'Font scale', {sm: 'Small', md: 'Standard', lg: 'Large'}],
+  ['editorWidth', 'Editor width', {narrow: 'Narrow', standard: 'Standard', wide: 'Wide'}],
+  ['motionIntensity', 'Motion', {full: 'Full', subtle: 'Subtle', reduced: 'Reduced'}],
+  ['defaultEditorMode', 'Open editor in', {edit: 'Edit', split: 'Split view', preview: 'Read'}],
+  ['fontFamily', 'Typography', {atlas: 'Playfair & DM Sans', editorial: 'Editorial serif', mono: 'JetBrains Mono'}],
+  ['cardStyle', 'Surfaces', {editorial: 'Editorial', minimal: 'Minimal', topographic: 'Topographic'}],
+] as const;
+
+function Preview({ draft }: {draft: WorkspacePreferences}) {
+  const names = draft.terminology;
+  return (
+    <aside className="identity-proof" aria-label="Live preview">
+      <div className="identity-caption">Live preview</div>
+      <div className="identity-print">
+        <img src={`/assets/art/${draft.scene}-960.webp`} alt="" />
+        <div><strong>{draft.workspaceName}<i>.</i></strong><p>{draft.welcomeMessage}</p></div>
+      </div>
+      <div className="identity-sample">
+        <div>
+          <span><Inbox size={15}/>{names.inbox}</span>
+          <span><Folder size={15}/>{names.library}</span>
+          <span><Network size={15}/>{names.atlas}</span>
+          <span>{names.collections}</span>
+          <span>{names.ideas}</span>
+        </div>
+        <div>
+          <strong>{names.library}</strong>
+          <span>No {names.notes} yet.</span>
+          <span className="identity-example-action">New {names.note}</span>
+          <small>{names.assistant} · Cognitive Lens</small>
+        </div>
+      </div>
+    </aside>
+  );
+}
 
 export function IdentityStudioView() {
+  const { authUser } = useWorkspace();
+  return <IdentityForm key={authUser?.id ?? 'guest'} />;
+}
+
+function IdentityForm() {
   const { preferences, updatePreferences, pushToast } = useWorkspace();
-  const [draft, setDraft] = useState<WorkspacePreferences>(preferences);
-  const [newTypeName, setNewTypeName] = useState('');
-  const [newTypeColor, setNewTypeColor] = useState('#69E6CF');
+  const [base, setBase] = useState(preferences);
+  const [edits, setEdits] = useState(preferences);
+  const [rename, setRename] = useState('');
+  const [undo, setUndo] = useState<TerminologyMap[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [typeName, setTypeName] = useState('');
+  const [typePlural, setTypePlural] = useState('');
+  const [typeColor, setTypeColor] = useState('#194ca0');
+  const importField = useRef<HTMLInputElement>(null);
+  const lastInput = useRef<string | null>(null);
+  const { merged: draft, conflicts, patch } = useMemo(() => mergeIdentity(base, edits, preferences), [base, edits, preferences]);
+  const dirty = Object.keys(patch).length > 0;
+  const preview = parseLabelChanges(rename, draft.terminology);
+  const preset = readPreset(draft.themePreset);
+  const ink = readableAccent(preset, draft.accentOverride);
+  const dark = preset.mode === 'dark';
+  const names = destinationLabels(draft.terminology);
+  const errors = validateTerms(draft.terminology);
+  if (!validLabel(draft.workspaceName, 90)) errors.push('Give your workspace a plain text name.');
+  if (!validLabel(draft.welcomeMessage, 200)) errors.push('Write a welcome phrase in plain text.');
 
   useEffect(() => {
-    setDraft(preferences);
-  }, [preferences]);
+    if (!dirty) {
+      setBase(preferences);
+      setEdits(preferences);
+    }
+  }, [dirty, preferences]);
 
-  // Live preview without committing until user saves (or restores on unmount)
   useEffect(() => {
     applyThemeToDocument(draft);
-    return () => {
-      applyThemeToDocument(preferences);
-    };
+    return () => applyThemeToDocument(preferences);
   }, [draft, preferences]);
 
-  const handleApply = async () => {
-    await updatePreferences(draft);
-    pushToast({ tone: 'success', message: 'Identity & appearance settings saved.' });
-  };
-
-  const handleExportTheme = () => {
-    const payload = {
-      format: 'quivra-theme-preset',
-      themePreset: draft.themePreset,
-      accentOverride: draft.accentOverride,
-      fontFamily: draft.fontFamily,
-      fontScale: draft.fontScale,
-      density: draft.density,
-      cardStyle: draft.cardStyle,
-      showTopographicBg: draft.showTopographicBg,
-      terminology: draft.terminology,
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `quivra-identity-${draft.themePreset}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleImportTheme = async (file: File | null) => {
-    if (!file) return;
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as Partial<WorkspacePreferences> & { format?: string };
-      if (parsed.format !== 'quivra-theme-preset') {
-        pushToast({ tone: 'error', message: 'Invalid theme configuration file.' });
-        return;
+  const change = (fields: Partial<WorkspacePreferences>) => {
+    const next = { ...edits, ...fields };
+    if (fields.terminology) {
+      next.terminology = { ...edits.terminology };
+      for (const key of terms) {
+        if (draft.terminology[key] !== fields.terminology[key]) next.terminology[key] = fields.terminology[key];
       }
-      setDraft((prev) => ({
-        ...prev,
-        themePreset: parsed.themePreset ?? prev.themePreset,
-        accentOverride: parsed.accentOverride,
-        fontFamily: parsed.fontFamily ?? prev.fontFamily,
-        fontScale: parsed.fontScale ?? prev.fontScale,
-        density: parsed.density ?? prev.density,
-        cardStyle: parsed.cardStyle ?? prev.cardStyle,
-        showTopographicBg: parsed.showTopographicBg ?? prev.showTopographicBg,
-        terminology: parsed.terminology ? { ...prev.terminology, ...parsed.terminology } : prev.terminology,
-      }));
-      pushToast({ tone: 'info', message: 'Theme preview loaded. Click Apply Changes to save.' });
+    }
+    setEdits(next);
+  };
+
+  const remember = (key?: string) => {
+    if (!key || key !== lastInput.current) setUndo((list) => [...list.slice(-19), draft.terminology]);
+    lastInput.current = key ?? null;
+  };
+
+  const setLabels = (labels: TerminologyMap, key?: string) => {
+    remember(key);
+    change({ terminology: labels });
+  };
+
+  const cancel = () => {
+    setBase(preferences);
+    setEdits(preferences);
+    setUndo([]);
+    setRename('');
+    setTypeName('');
+    setTypePlural('');
+    setTypeColor('#194ca0');
+    lastInput.current = null;
+    applyThemeToDocument(preferences);
+  };
+
+  const apply = async () => {
+    if (!dirty || saving || errors.length || conflicts.length || rename.trim()) return;
+    const clean = { ...patch };
+    if (clean.workspaceName) clean.workspaceName = clean.workspaceName.trim();
+    if (clean.welcomeMessage) clean.welcomeMessage = clean.welcomeMessage.trim();
+    if (clean.terminology) {
+      clean.terminology = { ...clean.terminology };
+      for (const key of terms) clean.terminology[key] = clean.terminology[key].trim();
+    }
+    setSaving(true);
+    try {
+      const saved = await updatePreferences(clean);
+      if (!saved) return;
+      if (clean.scene) {
+        try { localStorage.setItem('quivra-print', clean.scene); } catch { /* The workspace preference is still saved. */ }
+      }
+      const committed = { ...draft, ...clean };
+      setBase(committed);
+      setEdits(committed);
+      setUndo(clean.terminology ? [preferences.terminology] : []);
+      lastInput.current = null;
+      pushToast({tone: 'success', message: 'Preferences saved on this device.'});
     } catch {
-      pushToast({ tone: 'error', message: 'Unable to parse theme JSON.' });
+      pushToast({tone: 'error', message: 'Your changes could not be saved. Try again.'});
+    } finally {
+      setSaving(false);
     }
   };
 
-  const moveNav = (idx: number, dir: -1 | 1) => {
-    const next = [...draft.navOrder];
-    const target = idx + dir;
-    if (target < 0 || target >= next.length) return;
-    [next[idx], next[target]] = [next[target], next[idx]];
-    setDraft((p) => ({ ...p, navOrder: next }));
+  const handleExport = () => {
+    const file = new Blob([JSON.stringify(exportTheme(draft), null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(file);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `quivra-identity-${preset.id}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const handleAddCustomType = () => {
-    if (!newTypeName.trim()) return;
-    const id = newTypeName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    if (draft.customTypes.some((c) => c.id === id)) return;
-    setDraft((p) => ({
-      ...p,
-      customTypes: [
-        ...p.customTypes,
-        {
-          id,
-          label: newTypeName.trim(),
-          pluralLabel: `${newTypeName.trim()}s`,
-          color: newTypeColor,
-          icon: 'note',
-          placeholder: `Capture ${newTypeName.trim().toLowerCase()}…`,
-        },
-      ],
-    }));
-    setNewTypeName('');
+  const handleImport = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      if (file.size > 64 * 1024) throw Error('Choose a theme smaller than 64 KiB.');
+      const next = readTheme(JSON.parse(await file.text()), draft);
+      remember();
+      setEdits({ ...edits, ...mergeIdentity(draft, next, draft).patch });
+      pushToast({tone: 'info', message: 'Preview loaded. Apply Changes to keep this theme.'});
+    } catch (error) {
+      pushToast({tone: 'error', message: error instanceof Error && !(error instanceof SyntaxError) ? error.message : 'Unable to read this theme file.'});
+    }
+  };
+
+  const move = (i: number, by: -1 | 1) => {
+    const navOrder = [...draft.navOrder];
+    const other = i + by;
+    if (other < 0 || other >= navOrder.length) return;
+    [navOrder[i], navOrder[other]] = [navOrder[other], navOrder[i]];
+    change({ navOrder });
+  };
+
+  const addType = () => {
+    const label = typeName.trim();
+    const plural = typePlural.trim();
+    const id = label.normalize().toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
+    if (!validLabel(label) || !validLabel(plural) || !id || id in BUILTIN_TYPE_META || draft.customTypes.some(t => t.id === id)) {
+      pushToast({ tone: 'warning', message: 'Enter a unique type name and its plural in plain text.' });
+      return;
+    }
+    change({customTypes: [...draft.customTypes, { id, label, pluralLabel: plural, color: typeColor, icon: 'note', placeholder: `Capture ${label}…` }]});
+    setTypeName('');
+    setTypePlural('');
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-        <div>
-          <h2 style={{ fontSize: '1.35rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Palette size={19} color="var(--accent-primary)" />
-            Identity Studio
-          </h2>
-          <p style={{ fontSize: '0.86rem', color: 'var(--text-muted)' }}>
-            Personalize workspace identity, 7 curated themes, typography, terminology, and custom knowledge types with live preview.
-          </p>
-        </div>
-
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          <button type="button" className="btn btn-sm" onClick={handleExportTheme}>
-            <Download size={13} /> Export Theme
-          </button>
-          <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
-            <Upload size={13} /> Import Theme
-            <input type="file" accept="application/json" hidden onChange={(e) => void handleImportTheme(e.target.files?.[0] ?? null)} />
-          </label>
-          <button type="button" className="btn btn-sm" onClick={() => setDraft(preferences)}>
-            <RotateCcw size={13} /> Revert Preview
-          </button>
-          <button type="button" className="btn btn-primary" onClick={() => void handleApply()}>
-            <Check size={14} /> Apply Changes
-          </button>
+    <div className="identity">
+      <div className="identity-title">
+        <div><div className="identity-caption">Personalize</div><h2>Identity Studio<span>.</span></h2></div>
+        <div className="identity-tools">
+          <button type="button" onClick={() => importField.current?.click()}><Upload size={15}/>Import theme</button>
+          <input hidden ref={importField} type="file" accept="application/json,.json" aria-label="Theme file" onChange={(event) => {
+            void handleImport(event.target.files?.[0]);
+            event.target.value = '';
+          }} />
+          <button type="button" onClick={handleExport} disabled={Boolean(errors.length)}><Download size={15}/>Export theme</button>
         </div>
       </div>
 
-      {/* Live Preview Banner */}
-      <div
-        className="atlas-card"
-        style={{
-          borderColor: 'var(--accent-primary)',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: 10,
-        }}
-      >
-        <div>
-          <span className="pill" style={{ color: 'var(--accent-primary)', marginBottom: 4 }}>Live Appearance Preview</span>
-          <h3 style={{ fontSize: '1.15rem' }}>{draft.workspaceName}</h3>
-          <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>{draft.welcomeMessage}</p>
-        </div>
-        <div style={{ display: 'flex', gap: 6 }}>
-          <span className="pill" style={{ color: 'var(--accent-primary)' }}>{THEME_PRESETS[draft.themePreset].name}</span>
-          <span className="pill">{draft.density}</span>
-          <span className="pill">{draft.cardStyle}</span>
-        </div>
+      <div className="identity-actions">
+        <small role="status">{saving ? 'Saving…' : rename.trim() ? 'Review the rename below' : dirty ? 'Unsaved preview' : 'Current preferences'}</small>
+        <button type="button" className="btn" disabled={saving} onClick={cancel}>Cancel</button>
+        <button type="button" className="btn btn-primary" disabled={!dirty || saving || !!errors.length || !!conflicts.length || !!rename.trim()} onClick={() => void apply()}>
+          <Check size={15}/> Apply Changes
+        </button>
       </div>
 
-      {/* Workspace Identity */}
-      <div className="atlas-card split-2">
-        <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-          Workspace Name
-          <input
-            type="text"
-            className="input"
-            style={{ marginTop: 4 }}
-            value={draft.workspaceName}
-            onChange={(e) => setDraft((p) => ({ ...p, workspaceName: e.target.value }))}
-          />
-        </label>
-        <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-          Welcome Tagline
-          <input
-            type="text"
-            className="input"
-            style={{ marginTop: 4 }}
-            value={draft.welcomeMessage}
-            onChange={(e) => setDraft((p) => ({ ...p, welcomeMessage: e.target.value }))}
-          />
-        </label>
-      </div>
+      {conflicts.length > 0 && <div role="alert" className="identity-warning">
+        <p>A different version arrived while you were editing {conflicts.join(', ')}. Choose which changes to preview.</p>
+        <button type="button" className="btn" onClick={() => { setBase(preferences); setEdits(draft); }}>Keep my edits</button>
+        <button type="button" className="btn" onClick={cancel}>Load latest settings</button>
+      </div>}
 
-      {/* 7 Theme Presets */}
-      <section className="atlas-card">
-        <div className="section-heading">Cognitive Atlas Theme Presets (7 Curated Palettes)</div>
-        <div className="split-3">
-          {(Object.keys(THEME_PRESETS) as ThemePresetId[]).map((presetId) => {
-            const preset = THEME_PRESETS[presetId];
-            const active = draft.themePreset === presetId;
-            return (
-              <button
-                key={presetId}
-                type="button"
-                className="atlas-card interactive"
-                onClick={() => setDraft((p) => ({ ...p, themePreset: presetId, accentOverride: undefined }))}
-                style={{
-                  textAlign: 'left',
-                  cursor: 'pointer',
-                  borderColor: active ? 'var(--accent-primary)' : undefined,
-                  padding: 12,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                  <strong style={{ fontSize: '0.92rem' }}>{preset.name}</strong>
-                  <span className="pill" style={{ fontSize: '0.68rem' }}>{preset.mode}</span>
-                </div>
-                <div style={{ display: 'flex', gap: 5, marginBottom: 8 }}>
-                  {preset.swatch.map((hex) => (
-                    <span
-                      key={hex}
-                      style={{ width: 20, height: 14, borderRadius: 4, background: hex, border: '1px solid rgba(255,255,255,0.2)' }}
-                    />
-                  ))}
-                </div>
-                <p style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>{preset.description}</p>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Typography, Density & Visual Controls */}
-      <div className="atlas-card split-3">
-        <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-          Accent Color Override
-          <div style={{ display: 'flex', gap: 8, marginTop: 4, alignItems: 'center' }}>
-            <input
-              type="color"
-              value={draft.accentOverride || THEME_PRESETS[draft.themePreset].vars['--accent-primary']}
-              onChange={(e) => setDraft((p) => ({ ...p, accentOverride: e.target.value }))}
-              style={{ width: 42, height: 36, borderRadius: 8, border: '1px solid var(--border-subtle)', background: 'transparent' }}
-            />
-            <button type="button" className="btn btn-sm" onClick={() => setDraft((p) => ({ ...p, accentOverride: undefined }))}>
-              Preset Default
-            </button>
-          </div>
-        </label>
-
-        <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-          Font Family
-          <select
-            className="select"
-            style={{ marginTop: 4 }}
-            value={draft.fontFamily}
-            onChange={(e) => setDraft((p) => ({ ...p, fontFamily: e.target.value as FontFamilyChoice }))}
-          >
-            <option value="atlas">Manrope + Inter (Atlas Default)</option>
-            <option value="editorial">Editorial Serif + Inter</option>
-            <option value="mono">JetBrains Mono Technical</option>
-          </select>
-        </label>
-
-        <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-          Font Scale
-          <select
-            className="select"
-            style={{ marginTop: 4 }}
-            value={draft.fontScale}
-            onChange={(e) => setDraft((p) => ({ ...p, fontScale: e.target.value as FontScale }))}
-          >
-            <option value="sm">Compact (14px)</option>
-            <option value="md">Standard (15px)</option>
-            <option value="lg">Comfortable (16.5px)</option>
-          </select>
-        </label>
-
-        <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-          Content Density
-          <select
-            className="select"
-            style={{ marginTop: 4 }}
-            value={draft.density}
-            onChange={(e) => setDraft((p) => ({ ...p, density: e.target.value as DensityMode }))}
-          >
-            <option value="compact">Compact</option>
-            <option value="balanced">Balanced</option>
-            <option value="spacious">Spacious</option>
-          </select>
-        </label>
-
-        <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-          Card Surface Style
-          <select
-            className="select"
-            style={{ marginTop: 4 }}
-            value={draft.cardStyle}
-            onChange={(e) => setDraft((p) => ({ ...p, cardStyle: e.target.value as CardStyle }))}
-          >
-            <option value="topographic">Topographic Layered</option>
-            <option value="editorial">Editorial Flat</option>
-            <option value="minimal">Minimal Blueprint</option>
-          </select>
-        </label>
-
-        <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-          Animation Intensity
-          <select
-            className="select"
-            style={{ marginTop: 4 }}
-            value={draft.motionIntensity}
-            onChange={(e) => setDraft((p) => ({ ...p, motionIntensity: e.target.value as MotionIntensity }))}
-          >
-            <option value="full">Expressive (200–340ms)</option>
-            <option value="subtle">Subtle (150–240ms)</option>
-            <option value="reduced">Reduced Motion (0ms)</option>
-          </select>
-        </label>
-
-        <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-          Default Thought Studio Mode
-          <select
-            className="select"
-            style={{ marginTop: 4 }}
-            value={draft.defaultEditorMode}
-            onChange={(e) => setDraft((p) => ({ ...p, defaultEditorMode: e.target.value as EditorMode }))}
-          >
-            <option value="split">Split Edit & Preview</option>
-            <option value="edit">Editor Focus</option>
-            <option value="preview">Reading View</option>
-          </select>
-        </label>
-
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.84rem', paddingTop: 18 }}>
-          <input
-            type="checkbox"
-            checked={draft.showTopographicBg}
-            onChange={(e) => setDraft((p) => ({ ...p, showTopographicBg: e.target.checked }))}
-          />
-          Subtle Topographic Contours
-        </label>
-      </div>
-
-      {/* Custom Terminology */}
-      <div className="atlas-card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-          <span className="section-heading" style={{ margin: 0 }}>Custom Terminology & Labels</span>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => setDraft((p) => ({ ...p, terminology: DEFAULT_PREFERENCES.terminology }))}
-          >
-            Reset Labels
-          </button>
-        </div>
-        <div className="split-3">
-          {(Object.keys(draft.terminology) as (keyof WorkspacePreferences['terminology'])[]).map((key) => (
-            <label key={key} style={{ fontSize: '0.78rem', color: 'var(--text-muted)', textTransform: 'capitalize' }}>
-              {key}
-              <input
-                type="text"
-                className="input"
-                style={{ marginTop: 3 }}
-                value={draft.terminology[key]}
-                onChange={(e) =>
-                  setDraft((p) => ({
-                    ...p,
-                    terminology: { ...p.terminology, [key]: e.target.value },
-                  }))
-                }
-              />
-            </label>
-          ))}
-        </div>
-      </div>
-
-      {/* Custom Knowledge Types + Navigation Order */}
-      <div className="split-2">
-        <div className="atlas-card">
-          <div className="section-heading">Custom Knowledge Types</div>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
-            <input
-              type="text"
-              className="input"
-              placeholder="e.g., Experiment, Recipe, Contact…"
-              value={newTypeName}
-              onChange={(e) => setNewTypeName(e.target.value)}
-            />
-            <input
-              type="color"
-              value={newTypeColor}
-              onChange={(e) => setNewTypeColor(e.target.value)}
-              style={{ width: 38, height: 36, borderRadius: 8, border: '1px solid var(--border-subtle)', background: 'transparent' }}
-            />
-            <button type="button" className="btn btn-primary btn-sm" onClick={handleAddCustomType}>
-              <Plus size={14} /> Add
-            </button>
-          </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {draft.customTypes.map((ct) => (
-              <span key={ct.id} className="pill" style={{ borderColor: ct.color, color: ct.color }}>
-                {ct.label}
-              </span>
-            ))}
-          </div>
-        </div>
-
-        <div className="atlas-card">
-          <div className="section-heading">Navigation Rail Order</div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto' }}>
-            {draft.navOrder.map((dest, idx) => (
-              <div
-                key={dest}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '4px 8px',
-                  borderRadius: 6,
-                  background: 'var(--bg-subtle)',
-                  fontSize: '0.82rem',
-                  textTransform: 'capitalize',
-                }}
-              >
-                <span>{dest}</span>
-                <div style={{ display: 'flex', gap: 4 }}>
-                  <button type="button" className="icon-btn" style={{ width: 24, height: 24 }} onClick={() => moveNav(idx, -1)} aria-label={`Move ${dest} up`}>
-                    <ArrowUp size={11} />
+      <div className="identity-body">
+        <div className="identity-fields">
+          <section aria-labelledby="workspace-personalization">
+            <h3 id="workspace-personalization"><small>01</small> Your workspace</h3>
+            <div className="identity-pair">
+              <label>Workspace name<input value={draft.workspaceName} maxLength={90} onChange={e => change({ workspaceName: e.target.value })}/></label>
+              <label>Welcome phrase<input value={draft.welcomeMessage} maxLength={200} onChange={e => change({ welcomeMessage: e.target.value })}/></label>
+            </div>
+            <fieldset><legend>Illustration</legend>
+              <div className="identity-scenes">
+                {(Object.keys(scenes) as WorkspacePreferences['scene'][]).map(scene => (
+                  <button key={scene} type="button" aria-pressed={draft.scene === scene} onClick={() => change({ scene })}>
+                    <img src={`/assets/art/${scene}-portrait.webp`} alt="" loading="lazy" />
+                    <span>{scenes[scene]}</span>
                   </button>
-                  <button type="button" className="icon-btn" style={{ width: 24, height: 24 }} onClick={() => moveNav(idx, 1)} aria-label={`Move ${dest} down`}>
-                    <ArrowDown size={11} />
-                  </button>
-                </div>
+                ))}
               </div>
-            ))}
-          </div>
+            </fieldset>
+            <fieldset><legend>Workspace palette</legend>
+              <div className="identity-palettes">
+                {Object.values(THEME_PRESETS).map(p => <button key={p.id} type="button" title={p.description}
+                  aria-pressed={p.id === draft.themePreset} onClick={() => change({themePreset: p.id, accentOverride: undefined})}>
+                  <span>{p.swatch.map(s => <i key={s} style={{backgroundColor:s}} />)}</span>{p.name}
+                </button>)}
+              </div>
+            </fieldset>
+            <fieldset><legend>Accent ink</legend>
+              <div className="identity-inks">
+                {([['Default', undefined], ['Vermilion', dark ? '#ff9674' : '#b7391e'], ['Cobalt', dark ? '#91c2ff' : '#134baf'], ['Pine', dark ? '#85ddc1' : '#00654f']] as const).map(([name, color]) =>
+                  <button key={name} type="button" aria-pressed={draft.accentOverride === color} onClick={() => change({accentOverride: color})}>
+                    <i style={{backgroundColor:color ?? preset.vars['--accent-primary']}}/>{name}
+                  </button>
+                )}
+                <label>Custom<input type="color" value={draft.accentOverride ?? ink} onChange={e => change({accentOverride:e.target.value})}/></label>
+              </div>
+              {draft.accentOverride && draft.accentOverride.toLowerCase() !== ink && <p>Using {ink} for accessible contrast.</p>}
+            </fieldset>
+          </section>
+
+          <section aria-labelledby="personal-language">
+            <h3 id="personal-language"><small>02</small> Personal language</h3>
+            <p>Start with a vocabulary, then edit any label. Your notes and saved links stay the same.</p>
+            <div className="identity-presets">
+              {Object.entries(languagePresets).map(([key, labels]) => (
+                <button type="button" key={key} className="btn" aria-pressed={terms.every(k => labels[k] === draft.terminology[k])}
+                  onClick={() => setLabels(labels)}>{key}</button>
+              ))}
+            </div>
+            <div className="identity-rename">
+              <label>Quick rename<input maxLength={800} value={rename} onChange={e => setRename(e.target.value)}
+                placeholder="Library = Vault, Atlas = Constellations, Ideas = Sparks" /></label>
+              {rename.trim() && <>
+                <div aria-live="polite">
+                  {preview.errors.map((error,i) => <p key={i} className="identity-warning">{error}</p>)}
+                  {preview.changes.map(c => <div className="identity-diff" key={c.key + c.after}>
+                    <span>{termNames[c.key]}</span><del>{c.before}</del><ArrowRight size={14}/><strong>{c.after}</strong>
+                  </div>)}
+                </div>
+                <div className="identity-tools">
+                  <button type="button" disabled={!!preview.errors.length || !preview.changes.length}
+                    onClick={() => { setLabels(preview.next); setRename(''); }}><Check size={15}/>Use these labels</button>
+                  <button type="button" onClick={() => setRename('')}>Clear</button>
+                </div>
+              </>}
+            </div>
+            <div className="identity-pair">
+              {terms.map(key => <label key={key}>{termNames[key]}<input maxLength={64}
+                value={draft.terminology[key]} onBlur={() => { lastInput.current = null; }}
+                onChange={e => setLabels({ ...draft.terminology, [key]:e.target.value }, key)} /></label>)}
+            </div>
+            <div className="identity-tools">
+              <button type="button" disabled={!undo.length} onClick={() => {
+                const last = undo[undo.length-1];
+                if (last) change({ terminology:last });
+                setUndo(undo.slice(0,-1));
+              }}><Undo2 size={15}/>Undo labels</button>
+              <button type="button" onClick={() => setLabels(DEFAULT_PREFERENCES.terminology)}><RotateCcw size={15}/>Reset labels</button>
+            </div>
+          </section>
+
+          <section aria-labelledby="reading-preferences">
+            <h3 id="reading-preferences"><small>03</small> Reading &amp; writing</h3>
+            <div className="identity-pair">
+              {controls.map(([key, label, options]) => <label key={key}>{label}
+                <select value={draft[key]} onChange={e => change({[key]:e.target.value})}>
+                  {Object.entries(options).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+                </select>
+              </label>)}
+              <label className="identity-check"><input type="checkbox" checked={draft.showTopographicBg}
+                onChange={e => change({ showTopographicBg:e.target.checked })}/>Topographic contours</label>
+            </div>
+          </section>
+
+          <section aria-labelledby="knowledge-types">
+            <h3 id="knowledge-types"><small>04</small> Custom types</h3>
+            <div className="identity-pair">
+              <label>Singular name<input maxLength={64} value={typeName} placeholder="Experiment" onChange={e => setTypeName(e.target.value)} /></label>
+              <label>Plural name<input maxLength={64} value={typePlural} placeholder="Experiments" onChange={e => setTypePlural(e.target.value)} /></label>
+            </div>
+            <div className="identity-tools">
+              <label>Color<input type="color" value={typeColor} onChange={e => setTypeColor(e.target.value)}/></label>
+              <button type="button" onClick={addType} disabled={!typeName.trim() || !typePlural.trim()}><Plus size={15}/>Add type</button>
+            </div>
+            {draft.customTypes.map(type => <div key={type.id} className="identity-kind"><i style={{backgroundColor:type.color}}/>{type.label} · {type.pluralLabel}</div>)}
+          </section>
+
+          <section aria-labelledby="navigation-order">
+            <h3 id="navigation-order"><small>05</small> Navigation order</h3>
+            <ol>{draft.navOrder.map((id, index) => <li key={id}>
+              <span>{names[id]}</span>
+              <button type="button" aria-label={`Move ${names[id]} up`} disabled={index === 0} onClick={() => move(index,-1)}><ArrowUp size={16}/></button>
+              <button type="button" aria-label={`Move ${names[id]} down`} disabled={index === draft.navOrder.length-1} onClick={() => move(index,1)}><ArrowDown size={16}/></button>
+            </li>)}</ol>
+          </section>
+          {errors.length > 0 && <div className="identity-warning" role="alert">{errors.map((error,i) => <p key={i}>{error}</p>)}</div>}
         </div>
+        <Preview draft={draft} />
       </div>
     </div>
   );

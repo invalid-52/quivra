@@ -33,8 +33,14 @@ export default defineConfig(({ command }) => {
       for (const entry of Object.values(bundle)) {
         if (entry.type === 'chunk' && (entry.isEntry || ['App', 'CaptureView', 'LibraryView', 'ThoughtStudioView'].includes(entry.name))) visit(entry.fileName);
       }
-      const version = createHash('sha256').update([...files].sort().join('\n')).digest('hex').slice(0, 12);
-      const worker = readFileSync('public/sw.js', 'utf8')
+      const template = readFileSync('public/sw.js', 'utf8');
+      const hash = createHash('sha256').update([...files].sort().join('\n'))
+        .update(template).update(readFileSync('index.html'));
+      for (const [, asset] of template.matchAll(/^\s*'(\/(?:assets\/[^']+|manifest\.webmanifest))',?$/gm)) {
+        hash.update(readFileSync('public' + asset));
+      }
+      const version = hash.digest('hex').slice(0, 12);
+      const worker = template
         .replace('quivra-atlas-shell-v2', 'quivra-atlas-shell-' + version)
         .replace('/* built shell assets */', [...files].map(file => JSON.stringify('/' + file) + ',').join('\n'));
       this.emitFile({type:'asset', fileName:'sw.js', source:worker});

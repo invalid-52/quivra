@@ -4,7 +4,7 @@ import { useWorkspace } from '../../app/WorkspaceContext';
 import { formatRelativeTime } from '../../utils/dates';
 import { resolveTypeMeta } from '../../utils/defaults';
 import { QuickCaptureBar } from '../capture/QuickCaptureBar';
-import { runQuivraAI } from '../../intelligence/quivraIntelligence';
+import { filterAuthorizedKnowledge, runQuivraAI } from '../../intelligence/quivraIntelligence';
 
 export function InboxView() {
   const { items, collections, preferences, workspaceId, updateItem, trashItem, selectItem, pushToast, tTerm } = useWorkspace();
@@ -12,7 +12,7 @@ export function InboxView() {
   const [aiBusyId, setAiBusyId] = useState<string | null>(null);
 
   const handleAnalyzeInboxItem = async (item: typeof items[number]) => {
-    if (item.aiRestricted) {
+    if (!filterAuthorizedKnowledge([item],collections).length) {
       pushToast({ tone: 'warning', message: 'Item is marked AI-Restricted.' });
       return;
     }
@@ -21,7 +21,7 @@ export function InboxView() {
       settings: preferences.ai,
       workspaceId,
       action: 'inbox-triage',
-      prompt: `Title: ${item.title}\nContent: ${item.content}\nAvailable collections: ${collections.map((c) => c.name).join(', ')}`,
+      prompt: `Title: ${item.title}\nContent: ${item.content}\nAvailable collections: ${collections.filter(c=>!c.aiExcluded).map((c) => c.name).join(', ')}`,
       selectedItemIds: [item.id],
     });
     setAiBusyId(null);
@@ -44,7 +44,7 @@ export function InboxView() {
             {tTerm('inbox')} ({inboxItems.length})
           </h2>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.88rem', marginTop: 3 }}>
-            Unorganized knowledge awaiting classification, connection, or promotion to your {tTerm('library')}.
+            Sort new captures, link them or move them to {tTerm('library')}.
           </p>
         </div>
       </div>
@@ -54,7 +54,7 @@ export function InboxView() {
       {inboxItems.length === 0 ? (
         <div className="atlas-card" style={{ textAlign: 'center', padding: '42px 20px' }}>
           <img
-            src="/assets/illustrations/inbox-empty.svg"
+            className="paper-empty" src="/assets/art/ridge-960.webp"
             alt=""
             style={{ width: 220, maxWidth: '100%', margin: '0 auto 12px', display: 'block' }}
           />

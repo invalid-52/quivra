@@ -77,7 +77,7 @@ export const supabase: SupabaseClient<Database> | null = isSupabaseConfigured()
         persistSession: true,
         autoRefreshToken: true,
         // WorkspaceContext owns PKCE exchange on the callback route.
-        detectSessionInUrl: window.location.pathname !== '/auth/callback',
+        detectSessionInUrl: false,
         storageKey: 'quivra-supabase-auth',
       },
     })

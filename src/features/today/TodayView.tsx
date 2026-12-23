@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import {
-  ArrowDown,
+  ArrowDown, ArrowRight, ArrowUpRight, FileText,
   ArrowUp,
   Eye,
   EyeOff,
@@ -12,9 +12,9 @@ import {
 } from 'lucide-react';
 import { useWorkspace } from '../../app/WorkspaceContext';
 import { QuickCaptureBar } from '../capture/QuickCaptureBar';
-import { MiniAtlasPreview } from '../atlas/CognitiveAtlasView';
+import { Connections } from '../threads/Connections';
+const MiniAtlasPreview=lazy(()=>import('../atlas/CognitiveAtlasView').then(m=>({default:m.MiniAtlasPreview})));
 import { analyzeWorkspaceInsights } from '../../intelligence/synapse';
-import { formatRelativeTime } from '../../utils/dates';
 import type { DashboardWidgetConfig } from '../../types/quivra';
 
 export function TodayView() {
@@ -32,14 +32,15 @@ export function TodayView() {
     activateCapsule,
     consolidateTag,
     updateItem,
-    loadDemoWorkspaceData,
+    createItem,
     pushToast,
     tTerm,
   } = useWorkspace();
 
+  const [showMap,setShowMap]=useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
 
-  const activeItems = useMemo(() => items.filter((i) => i.status !== 'trashed'), [items]);
+  const activeItems = useMemo(() => items.filter((i) => i.status !== 'trashed' && i.status !== 'archived'), [items]);
   const pinnedItems = useMemo(() => activeItems.filter((i) => i.pinned).slice(0, 6), [activeItems]);
   const recentAccessed = useMemo(
     () => [...activeItems].sort((a, b) => b.accessedAt - a.accessedAt).slice(0, 5),
@@ -140,39 +141,16 @@ export function TodayView() {
     }
 
     if (w.id === 'continue-working') {
-      return (
-        <section key={w.id} className={`atlas-card ${spanClass}`}>
-          <div className="section-heading">Continue Where You Left Off</div>
-          {recentAccessed.length === 0 ? (
-            <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>No recently accessed knowledge yet.</p>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-              {recentAccessed.map((it) => (
-                <button
-                  key={it.id}
-                  type="button"
-                  onClick={() => selectItem(it.id, { openInStudio: true })}
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: 8,
-                    padding: '7px 10px',
-                    borderRadius: 'var(--radius-sm)',
-                    border: '1px solid var(--border-subtle)',
-                    background: 'var(--bg-subtle)',
-                    textAlign: 'left',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <span style={{ fontWeight: 550, fontSize: '0.86rem' }}>{it.title}</span>
-                  <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>{formatRelativeTime(it.accessedAt)}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
-      );
+      return <section key={w.id} className={'recent-sheet '+spanClass}>
+        <header><h2>Recent {tTerm('notes').toLocaleLowerCase()}</h2>
+          <button onClick={()=>setDestination('library')}>View all <ArrowRight size={15}/></button></header>
+        {!recentAccessed.length&&<p>Save your first thought above. It will appear here.</p>}
+        {recentAccessed.map(it=><button key={it.id} className="sheet-row" onClick={()=>selectItem(it.id,{openInStudio:true})}>
+          <span className="paper-glyph"><FileText size={18}/></span>
+          <span><b>{it.title}</b><small>{it.content||it.url}</small></span>
+          {it.tags[0]&&<code>#{it.tags[0]}</code>}<ArrowUpRight size={16}/>
+        </button>)}
+      </section>;
     }
 
     if (w.id === 'pinned') {
@@ -217,7 +195,7 @@ export function TodayView() {
       return (
         <section key={w.id} className={`atlas-card ${spanClass}`}>
           <div className="section-heading">Cognitive Atlas Preview</div>
-          <MiniAtlasPreview onExplore={() => setDestination('atlas')} />
+          {showMap?<Suspense fallback={<p>Opening Atlas…</p>}><MiniAtlasPreview onExplore={() => setDestination('atlas')} /></Suspense>:<button className="btn" onClick={()=>setShowMap(true)}>Show {tTerm('atlas')}</button>}
         </section>
       );
     }
@@ -463,31 +441,21 @@ export function TodayView() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      <header className="atlas-home-header">
-        <div>
-          <time>{new Intl.DateTimeFormat(undefined, {weekday: 'long', month: 'long', day: 'numeric'}).format(new Date())}</time>
-          <h2>{preferences.workspaceName}</h2>
-          <p>{preferences.welcomeMessage}</p>
-          <button className="btn" type="button" onClick={() => setDestination('lens')}>Open Cognitive Lens</button>
+      <header className="paper-banner">
+        <img src={'/assets/art/'+(preferences.scene || 'ridge')+'-960.webp'} alt=""/>
+        <div><span>{preferences.welcomeMessage==='Your ideas, in motion.'?'Personal workspace':preferences.welcomeMessage}</span>
+          <h1>{preferences.workspaceName}<i>.</i></h1>
+          <button className="btn btn-primary" onClick={async()=>{
+            const recent=recentAccessed[0];
+            if(recent)selectItem(recent.id,{openInStudio:true});
+            else {
+              const created=await createItem({title:'Untitled '+tTerm('note').toLocaleLowerCase(),type:'note',content:'',status:'active'}).catch(()=>null);
+              if(created)selectItem(created.id,{openInStudio:true});
+            }
+          }}>{recentAccessed.length?'Continue writing':'Create first '+tTerm('note').toLocaleLowerCase()} <ArrowRight size={16}/></button>
         </div>
-        <picture>
-          <source media="(max-width: 640px)" srcSet="/assets/artwork/atlas-mobile.webp" />
-          <img src="/assets/artwork/atlas-hero.webp" alt="" />
-        </picture>
+        <button aria-label="Customize dashboard" title="Customize dashboard" className="icon-btn" aria-expanded={customizeOpen} onClick={()=>setCustomizeOpen(!customizeOpen)}><SlidersHorizontal size={16}/></button>
       </header>
-      <div className="home-tools">
-        <h3>Workspace</h3>
-        <button type="button" className="btn btn-sm" aria-expanded={customizeOpen} onClick={() => setCustomizeOpen(!customizeOpen)}>
-          <SlidersHorizontal size={15} /> Customize
-        </button>
-      </div>
-      {activeItems.length === 0 && (
-        <details className="demo-disclosure">
-          <summary>Explore a demonstration workspace</summary>
-          <p>Add a sample collection of connected notes, ideas and flashcards to this workspace.</p>
-          <button className="btn btn-sm" onClick={() => void loadDemoWorkspaceData()}>Load Demonstration Workspace</button>
-        </details>
-      )}
       {/* Widget Customizer */}
       {customizeOpen && (
         <div className="atlas-card">
@@ -532,7 +500,10 @@ export function TodayView() {
 
       {/* Modular Dashboard Grid */}
       <div className="dashboard-grid">
-        {preferences.dashboardWidgets.map((w) => renderWidget(w))}
+        {preferences.dashboardWidgets.map(w=>w.id==='continue-working'
+          ? <div key={w.id} className={'paper-split widget-wide'+(!w.visible||w.size==='wide'?' full':'')}>{renderWidget(w)}<Connections /></div>
+          :renderWidget(w))}
+        {!preferences.dashboardWidgets.some(w=>w.id==='continue-working')&&<Connections/>}
       </div>
     </div>
   );

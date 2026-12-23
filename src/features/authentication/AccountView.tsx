@@ -2,18 +2,15 @@ import { useEffect, useState } from 'react';
 import {
   ArrowRightLeft,
   Download,
-  KeyRound,
-  LogIn,
   LogOut,
   ShieldAlert,
   UserCheck,
-  UserPlus,
 } from 'lucide-react';
 import { useWorkspace } from '../../app/WorkspaceContext';
 import { buildBackupBundle } from '../../storage/backup';
 import { createVaultSignedUrl, uploadAttachmentToVault } from '../../services/vaultService';
-import { GoogleSignInButton } from '../../components/GoogleSignInButton';
-import { requireSupabase } from '../../lib/supabase';
+import { LoginPage } from './LoginPage';
+import { NewPasswordPage } from './NewPasswordPage';
 
 export function AccountView() {
   const {
@@ -33,9 +30,6 @@ export function AccountView() {
     savedSearches,
     templates,
     preferences,
-    signInWithEmail,
-    signUpWithEmail,
-    sendPasswordReset,
     signOutAccount,
     updateUserProfile,
     migrateGuestToAccount,
@@ -43,38 +37,12 @@ export function AccountView() {
     pushToast,
   } = useWorkspace();
 
-  const [mode, setMode] = useState<'signin' | 'signup' | 'reset'>('signin');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [displayName, setDisplayName] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
+  const [migrating,setMigrating] = useState(false);
   const [editName, setEditName] = useState(profile.displayName);
   const [editBio, setEditBio] = useState(profile.bio);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [recovering, setRecovering] = useState(() => new URLSearchParams(location.search).has('recovery'));
-  const [newPassword, setNewPassword] = useState('');
-
-  async function finishRecovery(event: React.FormEvent) {
-    event.preventDefault();
-    setBusy(true);
-    try {
-      const {error} = await requireSupabase().auth.updateUser({password:newPassword});
-      if (error) {
-        pushToast({tone:'error', message:error.message});
-        return;
-      }
-      setNewPassword('');
-      setRecovering(false);
-      history.replaceState({}, '', '/account');
-      pushToast({tone:'success',message:'Your password has been updated.'});
-    } finally {
-      setBusy(false);
-    }
-  }
-
   useEffect(() => {
     setEditName(profile.displayName);
     setEditBio(profile.bio);
@@ -85,27 +53,6 @@ export function AccountView() {
       setAvatarUrl(googleAvatar);
     }
   }, [profile, authUser]);
-
-  const handleAuthSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setStatusMsg(null);
-    if (mode === 'signin') {
-      const res = await signInWithEmail(email, password);
-      if (!res.ok) setStatusMsg(res.error ?? 'Sign in failed.');
-    } else if (mode === 'signup') {
-      const res = await signUpWithEmail(email, password, displayName);
-      if (!res.ok) setStatusMsg(res.error ?? 'Registration failed.');
-      else if (res.needsConfirmation) {
-        setStatusMsg('Verification email sent. Please confirm your email address, then sign in.');
-      }
-    } else {
-      const res = await sendPasswordReset(email);
-      if (!res.ok) setStatusMsg(res.error ?? 'Password recovery failed.');
-      else setStatusMsg('Password recovery instructions sent to your email.');
-    }
-    setBusy(false);
-  };
 
   const handleAvatarUpload = async (file: File | null) => {
     if (!file || !authUser || !workspaceId) return;
@@ -143,6 +90,11 @@ export function AccountView() {
     URL.revokeObjectURL(url);
   };
 
+  if (!authUser) return <LoginPage />;
+  if (new URLSearchParams(location.search).has('recovery') && history.state?.recoveryUser === authUser.id) {
+    return <NewPasswordPage key={authUser.id} />;
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div>
@@ -161,144 +113,8 @@ export function AccountView() {
             <code style={{ fontFamily: 'var(--font-mono)' }}>.env.local</code> to enable cloud authentication, private storage, and Edge Function AI. Local Guest mode remains fully operational.
           </p>
         </div>
-      ) : !authUser ? (
-        <div className="split-2" style={{ alignItems: 'stretch' }}>
-          {/* Auth Form */}
-          <div className="atlas-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <button
-                type="button"
-                className={`pill pill-btn${mode === 'signin' ? ' active' : ''}`}
-                onClick={() => {
-                  setMode('signin');
-                  setStatusMsg(null);
-                }}
-              >
-                <LogIn size={12} /> Sign In
-              </button>
-              <button
-                type="button"
-                className={`pill pill-btn${mode === 'signup' ? ' active' : ''}`}
-                onClick={() => {
-                  setMode('signup');
-                  setStatusMsg(null);
-                }}
-              >
-                <UserPlus size={12} /> Create Account
-              </button>
-              <button
-                type="button"
-                className={`pill pill-btn${mode === 'reset' ? ' active' : ''}`}
-                onClick={() => {
-                  setMode('reset');
-                  setStatusMsg(null);
-                }}
-              >
-                <KeyRound size={12} /> Recover
-              </button>
-            </div>
-
-            <form onSubmit={handleAuthSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {mode === 'signup' && (
-                <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                  Display Name
-                  <input
-                    type="text"
-                    className="input"
-                    style={{ marginTop: 3 }}
-                    placeholder="Your name…"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                  />
-                </label>
-              )}
-
-              <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                Email Address
-                <input
-                  type="email"
-                  required
-                  className="input"
-                  style={{ marginTop: 3 }}
-                  placeholder="you@domain.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                />
-              </label>
-
-              {mode !== 'reset' && (
-                <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                  Password
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    className="input"
-                    style={{ marginTop: 3 }}
-                    placeholder="Minimum 8 characters…"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                  />
-                </label>
-              )}
-
-              {statusMsg && (
-                <p role="status" style={{ fontSize: '0.82rem', color: 'var(--accent-amber)' }}>{statusMsg}</p>
-              )}
-
-              <button type="submit" className="btn btn-primary" disabled={busy}>
-                {busy
-                  ? 'Processing…'
-                  : mode === 'signin'
-                    ? 'Sign In to QUIVRA'
-                    : mode === 'signup'
-                      ? 'Create Private Workspace'
-                      : 'Send Recovery Email'}
-              </button>
-            </form>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, borderTop: '1px solid var(--border-subtle)', paddingTop: 12 }}>
-              <GoogleSignInButton
-                label="Continue with Google"
-                returnTo="account"
-                onError={(msg) => setStatusMsg(msg)}
-              />
-              <p style={{ fontSize: '0.76rem', color: 'var(--text-muted)', margin: 0 }}>
-                <strong>Guest Mode</strong> · {items.length} local {items.length === 1 ? 'item' : 'items'}. Sign in to sync across devices.
-              </p>
-            </div>
-          </div>
-
-          {/* Cognitive Atlas Onboarding Card */}
-          <div className="atlas-card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 12 }}>
-            <div>
-              <img
-                src="/assets/artwork/atlas-hero.webp"
-                alt="QUIVRA Cognitive Atlas"
-                style={{ width: '100%', height: 170, objectFit: 'cover', borderRadius: 'var(--radius-md)', marginBottom: 12 }}
-              />
-              <h3 style={{ fontSize: '1.1rem', fontWeight: 700, marginBottom: 6 }}>
-                Your notes stay on this device
-              </h3>
-              <ul style={{ margin: '0 0 0 18px', fontSize: '0.83rem', color: 'var(--text-secondary)', lineHeight: 1.7 }}>
-                <li>Keep writing offline, even without an account.</li>
-                <li>After signing in, choose whether to copy guest notes into your private workspace.</li>
-                <li>Before resetting this device, export a backup or check that your changes have synced.</li>
-              </ul>
-            </div>
-          </div>
-        </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          {recovering && (
-            <form className="atlas-card" onSubmit={finishRecovery}>
-              <label>New password
-                <input className="input" type="password" autoComplete="new-password" required minLength={8}
-                  value={newPassword} onChange={e => setNewPassword(e.target.value)} />
-              </label>
-              <button className="btn btn-primary" type="submit" disabled={busy}>Update password</button>
-            </form>
-          )}
           {/* Signed-in Profile Card */}
           <div className="atlas-card" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -352,11 +168,16 @@ export function AccountView() {
               <div>
                 <strong>Guest Workspace Data Available ({guestItemCount} items)</strong>
                 <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: 2 }}>
-                  Import items captured while in Guest Mode into this authenticated cloud workspace without overwriting existing records.
+                  Copy guest notes, collections, cards and their links to this account. Existing records stay intact. Local file attachments stay on this device unless you upload them to the vault.
                 </p>
               </div>
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => void migrateGuestToAccount()}>
-                <ArrowRightLeft size={14} /> Migrate Guest Items
+              <button type="button" className="btn btn-primary btn-sm" disabled={migrating} onClick={async()=>{
+                setMigrating(true);
+                try {await migrateGuestToAccount()}
+                catch {pushToast({tone:'error',message:'Could not finish importing guest data. The guest copy is still available.'})}
+                finally {setMigrating(false)}
+              }}>
+                <ArrowRightLeft size={14} /> {migrating?'Importing…':'Import guest items'}
               </button>
             </div>
           )}

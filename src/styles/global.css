@@ -512,7 +512,7 @@ textarea {
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
-  transition: all var(--dur-micro) ease;
+  transition: color var(--dur-micro) ease, background-color var(--dur-micro) ease, border-color var(--dur-micro) ease;
 }
 
 .icon-btn:hover {

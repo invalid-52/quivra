@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { AttachmentRecord } from '../../types/quivra';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -59,6 +60,21 @@ export function SyncCenterView() {
     }
   };
 
+  const uploadLocal = async (att: AttachmentRecord) => {
+    if (!authUser || !workspaceId || uploading || !att.dataUrl.startsWith('data:')) return;
+    setUploading(true);
+    try {
+      const data = atob(att.dataUrl.split(',')[1]);
+      const bytes = Uint8Array.from(data, c=>c.charCodeAt(0));
+      const file = new File([bytes],att.name,{type:att.mimeType});
+      const saved = await uploadAttachmentToVault(file,{userId:authUser.id,workspaceId,itemId:att.itemId,attachmentId:att.id});
+      await addAttachment({...saved, id:att.id, dataUrl:att.dataUrl});
+      pushToast({tone:'success',message:'Uploaded to your private vault.'});
+    } catch {
+      pushToast({tone:'error',message:'Could not confirm the upload. Sync the note and check your connection before retrying.'});
+    } finally {setUploading(false)}
+  };
+
   const handleOpenSigned = async (storagePath?: string) => {
     if (!storagePath) return;
     const url = await createVaultSignedUrl(storagePath, 300);
@@ -72,7 +88,7 @@ export function SyncCenterView() {
   return (
     <ProtectedCloudGate
       featureName="Cloud Sync & Private Vault"
-      description="Synchronize your Dexie IndexedDB knowledge graph across devices with conflict resolution and private encrypted storage."
+      description="Sign in to sync notes, check for conflicts and open your private files."
       destinationId="sync"
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -80,7 +96,7 @@ export function SyncCenterView() {
         <div>
           <h2 style={{ fontSize: '1.35rem', fontWeight: 700 }}>Sync Center & Private Vault</h2>
           <p style={{ fontSize: '0.86rem', color: 'var(--text-muted)' }}>
-            Inspect durable local synchronization queues, resolve multi-device conflicts, and manage private encrypted-at-rest storage attachments.
+            Check which edits are saved on this device, resolve conflicts and manage your private files.
           </p>
         </div>
 
@@ -216,7 +232,7 @@ export function SyncCenterView() {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Lock size={16} color="var(--accent-primary)" />
-            <strong>Private Storage Vault (Bucket: quivra-vault)</strong>
+            <strong>Private files</strong>
           </div>
           <label className="btn btn-sm btn-primary" style={{ cursor: 'pointer' }}>
             <FileUp size={13} /> {uploading ? 'Uploading…' : 'Upload to Private Vault'}
@@ -226,7 +242,7 @@ export function SyncCenterView() {
 
         {attachments.length === 0 ? (
           <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-            No vault attachments stored yet. Uploaded files stay private behind RLS and short-lived signed URLs.
+            No vault attachments stored yet. You can open uploaded files with a temporary private link.
           </p>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -247,6 +263,7 @@ export function SyncCenterView() {
               >
                 <div>
                   <strong>{att.name}</strong> · <span style={{ color: 'var(--text-muted)' }}>{att.mimeType} · {formatBytes(att.size)}</span>
+                  {!att.storagePath && <span> · On this device</span>}
                   {att.extractedText && (
                     <div style={{ fontSize: '0.74rem', color: 'var(--accent-primary)', marginTop: 2 }}>
                       Extracted text ready ({att.extractedText.length} chars)
@@ -255,18 +272,24 @@ export function SyncCenterView() {
                 </div>
 
                 <div style={{ display: 'flex', gap: 6 }}>
+                  {!att.storagePath && att.dataUrl && <button className="btn btn-sm" disabled={uploading} onClick={()=>void uploadLocal(att)}>Upload to vault</button>}
                   {att.storagePath && (
                     <button type="button" className="btn btn-sm" onClick={() => void handleOpenSigned(att.storagePath)}>
-                      <ExternalLink size={12} /> Signed URL
+                      <ExternalLink size={12} /> Open file
                     </button>
                   )}
                   <button
                     type="button"
                     className="icon-btn"
                     style={{ width: 28, height: 28 }}
-                    onClick={() => {
-                      void deleteVaultAttachment(att.id, att.storagePath);
-                      void removeAttachment(att.id);
+                    onClick={async () => {
+                      if (!confirm('Delete “'+att.name+'” from '+(att.storagePath?'your private vault and this device':'this device')+'? This cannot be undone.')) return;
+                      try {
+                        await deleteVaultAttachment(att.id,att.storagePath);
+                        await removeAttachment(att.id);
+                      } catch {
+                        pushToast({tone:'error',message:'Could not confirm deletion. Refresh your vault to check the file.'});
+                      }
                     }}
                     aria-label={`Delete ${att.name}`}
                   >

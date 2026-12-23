@@ -12,7 +12,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useWorkspace } from '../../app/WorkspaceContext';
-import { estimateStorageUsage } from '../../storage/db';
+import { estimateStorageUsage, getActiveAccountScope } from '../../storage/db';
 import {
   applyBackupRestore,
   buildBackupBundle,
@@ -54,6 +54,7 @@ export function SettingsView() {
   const [importPreview, setImportPreview] = useState<ImportPreviewReport | null>(null);
   const [dupPolicy, setDupPolicy] = useState<DuplicatePolicy>('skip');
   const [restorePrefs, setRestorePrefs] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [groqHealth, setGroqHealth] = useState<GroqHealthReport | null>(null);
   const [usageStats, setUsageStats] = useState<{
@@ -98,7 +99,7 @@ export function SettingsView() {
     a.download = `quivra-atlas-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    pushToast({ tone: 'success', message: 'Exported complete QUIVRA JSON backup.' });
+    pushToast({ tone: 'success', message: 'Exported workspace data. Cloud-only files stay in your vault.' });
   };
 
   const handleExportMarkdown = () => {
@@ -120,20 +121,36 @@ export function SettingsView() {
       pushToast({ tone: 'error', message: `Backup exceeds ${formatBytes(MAX_IMPORT_BYTES)} import limit.` });
       return;
     }
-    const text = await file.text();
-    const report = inspectBackupFileContent(text, file.size, items);
-    setImportPreview(report);
+    try {
+      const text = await file.text();
+      setDupPolicy('skip');
+      setRestorePrefs(false);
+      setImportPreview(inspectBackupFileContent(text, file.size, items));
+    } catch {
+      setImportPreview(null);
+      pushToast({tone:'error', message:'Could not read this backup. Choose a valid QUIVRA JSON file.'});
+    }
   };
 
   const handleCommitRestore = async () => {
-    if (!importPreview?.valid || !importPreview.bundle) return;
-    const res = await applyBackupRestore(importPreview.bundle, dupPolicy, items, restorePrefs);
-    setImportPreview(null);
-    await reloadFromDatabase();
-    pushToast({
-      tone: 'success',
-      message: `Restored ${res.importedItems} items (${res.skippedItems} duplicates skipped).`,
-    });
+    if (restoring || !importPreview?.valid || !importPreview.bundle) return;
+    const owner = authUser?.id ?? 'guest';
+    if (getActiveAccountScope() !== owner) return;
+    if (dupPolicy === 'overwrite' && !confirm('Replace matching notes and related records in this workspace? This cannot be undone.')) return;
+    setRestoring(true);
+    let committed = false;
+    try {
+      const res = await applyBackupRestore(importPreview.bundle, dupPolicy, items, restorePrefs);
+      committed = true;
+      if (getActiveAccountScope() !== owner) return;
+      setImportPreview(null);
+      await reloadFromDatabase();
+      pushToast({ tone:'success', message:`Restored ${res.importedItems} items (${res.skippedItems} duplicates skipped).` });
+    } catch {
+      pushToast({tone:'error', message: committed ? 'Backup restored. Refresh to see your changes.' : 'Nothing was imported. Check the backup and available device space.'});
+    } finally {
+      setRestoring(false);
+    }
   };
 
   return (
@@ -141,7 +158,7 @@ export function SettingsView() {
       <div>
         <h2 style={{ fontSize: '1.35rem', fontWeight: 700 }}>Settings, Backups & Privacy</h2>
         <p style={{ fontSize: '0.86rem', color: 'var(--text-muted)' }}>
-          QUIVRA runs local-first in your browser with zero mandatory accounts, telemetry, or cloud tracking.
+          Manage your browser storage, backups and AI permissions.
         </p>
       </div>
 
@@ -149,9 +166,9 @@ export function SettingsView() {
       <div className="atlas-card" style={{ borderLeft: '3px solid var(--accent-amber)', display: 'flex', gap: 12, alignItems: 'flex-start' }}>
         <AlertTriangle size={20} color="var(--accent-amber)" style={{ flexShrink: 0, marginTop: 2 }} />
         <div style={{ fontSize: '0.84rem' }}>
-          <strong>Local Storage Sovereignty Notice</strong>
+          <strong>Keep a backup</strong>
           <p style={{ color: 'var(--text-secondary)', marginTop: 3 }}>
-            Browser IndexedDB storage stays private on this device, but clearing browser site data or losing this device will erase local databases. Export periodic JSON or Markdown backups below to guarantee permanent portability.
+            Clearing your browser data can erase local notes. Export a backup before clearing site data or switching devices.
           </p>
         </div>
       </div>
@@ -161,7 +178,7 @@ export function SettingsView() {
         <div>
           <div className="section-heading">Backup & Portability</div>
           <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginBottom: 12 }}>
-            Export attachment-aware JSON archives or portable Markdown bundles. Imports always preview counts and duplicate handling before applying changes.
+            Export JSON backups with local files or portable Markdown bundles. Imports always preview counts and duplicate handling before applying changes.
           </p>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
             <button type="button" className="btn btn-primary" onClick={handleExportJson}>
@@ -182,7 +199,7 @@ export function SettingsView() {
           </div>
         </div>
         <img
-          src="/assets/illustrations/backup-ready.svg"
+          className="paper-empty" src="/assets/art/tide-960.webp"
           alt=""
           style={{ width: 200, maxWidth: '100%', justifySelf: 'center' }}
         />
@@ -233,10 +250,10 @@ export function SettingsView() {
               </div>
 
               <div style={{ display: 'flex', gap: 8 }}>
-                <button type="button" className="btn btn-primary" onClick={() => void handleCommitRestore()}>
-                  Confirm Restore
+                <button type="button" className="btn btn-primary" disabled={restoring} onClick={() => void handleCommitRestore()}>
+                  {restoring ? 'Restoring…' : 'Confirm Restore'}
                 </button>
-                <button type="button" className="btn btn-ghost" onClick={() => setImportPreview(null)}>
+                <button type="button" className="btn btn-ghost" disabled={restoring} onClick={() => setImportPreview(null)}>
                   Cancel
                 </button>
               </div>
@@ -250,7 +267,7 @@ export function SettingsView() {
         <div className="atlas-card">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
             <Database size={16} color="var(--accent-primary)" />
-            <strong>Storage Telemetry & Legacy Migration</strong>
+            <strong>Device storage and older data</strong>
           </div>
           <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginBottom: 8 }}>
             IndexedDB usage: <strong>{formatBytes(quota.usageBytes)}</strong>

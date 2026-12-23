@@ -1,3 +1,5 @@
+import { createVaultSignedUrl } from '../../services/vaultService';
+import { PauseThread } from '../threads/Connections';
 import { shareSnapshot } from '../relay/relay';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -113,7 +115,7 @@ export function ThoughtStudioView() {
       return;
     }
     if (!selectedItemId) {
-      selectItem(selectedItem.id);
+      selectItem(selectedItem.id,{openInStudio:true});
     }
     if (currentIdRef.current !== selectedItem.id) {
       currentIdRef.current = selectedItem.id;
@@ -269,6 +271,9 @@ export function ThoughtStudioView() {
 
   const handleEmbedFiles = async (files: FileList | null) => {
     if (!files || !selectedItem) return;
+    const additions:string[]=[];
+    const fileIds=new Set(selectedItem.attachmentIds);
+    try {
     for (const file of Array.from(files)) {
       const check = validateAttachmentFile(file);
       if (!check.ok) {
@@ -281,6 +286,7 @@ export function ThoughtStudioView() {
         reader.onerror = () => reject(new Error('File read error'));
         reader.readAsDataURL(file);
       });
+      if (currentIdRef.current !== selectedItem.id) return;
       const rec = await addAttachment({
         itemId: selectedItem.id,
         name: file.name,
@@ -288,15 +294,21 @@ export function ThoughtStudioView() {
         size: file.size,
         dataUrl,
       });
-      await updateItem(selectedItem.id, {
-        attachmentIds: [...selectedItem.attachmentIds, rec.id],
-      });
-      if (file.type.startsWith('image/')) {
-        pushContentEdit(`${contentDraft}\n\n![${file.name}](${dataUrl})\n`);
-      } else {
-        pushContentEdit(`${contentDraft}\n\n[Attached file: ${file.name}]\n`);
+      fileIds.add(rec.id);
+      await updateItem(selectedItem.id, {attachmentIds:Array.from(fileIds)});
+      if (currentIdRef.current !== selectedItem.id) return;
+      const name=file.name.replace(/[\[\]()\n]/g,'_');
+      additions.push(file.type.startsWith('image/') ?
+        '!['+name+']('+dataUrl+')' : '[Attached file: '+name+']');
+      pushToast({tone:'success',message:'Attached “'+file.name+'” locally.'});
+    }
+    } catch {
+      pushToast({tone:'error',message:'One or more files could not be attached. Check your available space.'});
+    } finally {
+      if (additions.length && currentIdRef.current===selectedItem.id) {
+        pushContentEdit([draftRef.current,...additions].join('\n\n')+'\n');
       }
-      pushToast({ tone: 'success', message: `Embedded "${file.name}".` });
+      if (fileInputRef.current) fileInputRef.current.value='';
     }
   };
 
@@ -373,10 +385,10 @@ export function ThoughtStudioView() {
           onClick={() =>
             void createItem({
               type: 'note',
-              title: 'New Thought Studio Note',
-              content: '## Core Idea\n\nStart writing in Markdown, add `[[wikilinks]]`, code blocks, tables, or math.',
+              title: 'Untitled Note',
+              content: '',
               status: 'active',
-            }).then((c) => selectItem(c.id))
+            }).then((c) => selectItem(c.id,{openInStudio:true}))
           }
         >
           <Plus size={15} /> Create First Note
@@ -406,16 +418,16 @@ export function ThoughtStudioView() {
       }
     >
       {/* Top Studio Bar */}
-      <div className="atlas-card" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 260px', minWidth: 0 }}>
+      <div className="atlas-card studio-bar" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+        <div className="studio-document">
           <select
             className="select"
             aria-label="Select item to edit"
             value={selectedItem.id}
-            onChange={(e) => selectItem(e.target.value)}
+            onChange={(e) => selectItem(e.target.value,{openInStudio:true})}
             style={{ maxWidth: 260 }}
           >
-            {activeItems.slice(0, 100).map((it) => (
+            {activeItems.filter((item,i)=>i<100 || item.id===selectedItem.id).map((it) => (
               <option key={it.id} value={it.id}>
                 {it.title}
               </option>
@@ -431,12 +443,15 @@ export function ThoughtStudioView() {
                 title: 'Untitled Note',
                 content: '',
                 status: 'active',
-              }).then((c) => selectItem(c.id))
+              }).then((c) => selectItem(c.id,{openInStudio:true}))
             }
           >
             <Plus size={13} /> New
           </button>
 
+          {draftBase?.id === selectedItem.id && (
+            <PauseThread key={selectedItem.id} mode={mode} setMode={setMode} textareaRef={textareaRef} />
+          )}
           <span role="status" aria-label="Note save status" style={{ fontSize: '0.75rem', color: saveState !== 'saved' ? 'var(--accent-amber)' : 'var(--accent-primary)' }}>
             {saveState === 'saving' ? 'Autosaving…' : saveState === 'failed' ? 'Not saved' : 'Saved'}
           </span>
@@ -508,11 +523,13 @@ export function ThoughtStudioView() {
           <button
             type="button"
             className="btn btn-sm"
+            aria-label="Revision history"
+            aria-expanded={showRevisions}
             onClick={() => setShowRevisions((s) => !s)}
           >
             <History size={13} /> ({itemRevisions.length})
           </button>
-          <button type="button" className="btn btn-sm" onClick={handleExportSingleMarkdown} title="Export Markdown">
+          <button type="button" className="btn btn-sm" onClick={handleExportSingleMarkdown} title="Export Markdown" aria-label="Export Markdown">
             <Download size={13} /> .md
           </button>
           <button
@@ -607,7 +624,7 @@ export function ThoughtStudioView() {
       )}
 
       {/* Title & Metadata strip */}
-      <div className="atlas-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="atlas-card studio-metadata" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <input
           type="text"
           value={titleDraft}
@@ -625,6 +642,7 @@ export function ThoughtStudioView() {
           }}
         />
 
+        <details className="studio-properties"><summary>Properties &amp; source</summary>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
           <select
             className="select"
@@ -686,9 +704,10 @@ export function ThoughtStudioView() {
           />
         </div>
 
+        </details>
         {/* Formatting Toolbar + Template picker */}
         {mode !== 'preview' && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, borderTop: '1px solid var(--border-subtle)', paddingTop: 8 }}>
+          <div className="studio-format">
             <button type="button" className="icon-btn" style={{ width: 30, height: 30 }} onClick={() => insertSnippet('**', '**', 'bold')} title="Bold">
               <Bold size={13} />
             </button>
@@ -768,8 +787,8 @@ export function ThoughtStudioView() {
                   content: contentDraft,
                   tags: selectedItem.tags,
                   category: categoryDraft || undefined,
-                });
-                pushToast({ tone: 'success', message: 'Saved note as custom template.' });
+                }).then(()=>pushToast({tone:'success',message:'Saved as a template.'}),
+                  ()=>pushToast({tone:'error',message:'Could not save the template.'}));
               }}
             >
               Save as Template
@@ -838,6 +857,22 @@ export function ThoughtStudioView() {
         </div>
       )}
 
+      {/^#{1,6}\s+\S/m.test(contentDraft) && <details className="paper-outline">
+        <summary>Outline</summary>
+        {Array.from(contentDraft.matchAll(/^(#{1,6})[ \t]+(.+)$/gm), match => {
+          const start = match.index ?? 0;
+          return <button key={start} type="button" style={{paddingInlineStart:match[1].length*12}} onClick={()=>{
+            if (mode==='preview') setMode('edit');
+            requestAnimationFrame(()=>{
+              const el=textareaRef.current;
+              if (!el) return;
+              el.setSelectionRange(start,start+match[0].length);
+              el.focus();
+              el.scrollIntoView({block:'center'});
+            });
+          }}>{match[2]}</button>;
+        })}
+      </details>}
       {/* Editor & Preview Panes */}
       <div
         className={mode === 'split' ? 'split-2' : undefined}
@@ -875,7 +910,7 @@ export function ThoughtStudioView() {
 
         {mode !== 'edit' && (
           <div className="atlas-card" style={{ minHeight: 420, overflowY: 'auto' }}>
-            <div className="section-heading">Live Sanitized Preview</div>
+            <div className="section-heading">Reading view</div>
             {contentDraft.trim() ? (
               <MarkdownView content={contentDraft} />
             ) : (
@@ -888,17 +923,14 @@ export function ThoughtStudioView() {
               <div style={{ marginTop: 18, borderTop: '1px solid var(--border-subtle)', paddingTop: 12 }}>
                 <div className="section-heading">Attachments ({itemAttachments.length})</div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                  {itemAttachments.map((att) => (
-                    <a
-                      key={att.id}
-                      href={att.dataUrl}
-                      download={att.name}
-                      className="pill"
-                      style={{ textDecoration: 'none' }}
-                    >
-                      {att.name}
-                    </a>
-                  ))}
+                  {itemAttachments.map(att=> /^data:[^,]*;base64,/i.test(att.dataUrl)
+                    ? <a key={att.id} className="pill pill-btn" href={att.dataUrl} download={att.name}>{att.name}</a>
+                    : <button key={att.id} className="btn btn-sm" disabled={!att.storagePath}
+                        onClick={async()=>{
+                          const url=att.storagePath && await createVaultSignedUrl(att.storagePath);
+                          if(url) window.open(url,'_blank','noopener,noreferrer');
+                          else pushToast({tone:'error',message:'Could not open this private file. Check your connection.'});
+                        }}>{att.name}{!att.storagePath?' · Unavailable':''}</button>)}
                 </div>
               </div>
             )}
@@ -920,7 +952,7 @@ export function ThoughtStudioView() {
                 key={bl.id}
                 type="button"
                 className="pill pill-btn"
-                onClick={() => selectItem(bl.id)}
+                onClick={() => selectItem(bl.id,{openInStudio:true})}
               >
                 <Link2 size={12} /> {bl.title}
               </button>

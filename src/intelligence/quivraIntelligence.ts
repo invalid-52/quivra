@@ -1,3 +1,4 @@
+import { readCitations, readGroqStream } from './readGroqStream';
 import { toCloudUuid } from '../utils/ids';
 import { requireSupabase, supabase } from '../lib/supabase';
 import type { AISettings, Collection, KnowledgeItem } from '../types/quivra';
@@ -7,6 +8,7 @@ export type LensMode = 'ask' | 'research' | 'connect' | 'create' | 'learn' | 'or
 export type QuivraAIAction =
   | 'health'
   | 'lens'
+  | 'chat-only'
   | 'studio-edit'
   | 'synapse-interpret'
   | 'synthesize'
@@ -21,6 +23,7 @@ export interface VerifiedCitation {
   id: string;
   title: string;
   type: string;
+  updatedAt?: number;
 }
 
 export interface QuivraAIResponse {
@@ -47,11 +50,11 @@ export function filterAuthorizedKnowledge(
   collections: Collection[],
   selectedIds?: string[],
 ): KnowledgeItem[] {
-  const excludedCols = new Set(collections.filter((c) => c.aiExcluded).map((c) => c.id));
+  const allowedCols = new Set(collections.filter((c) => !c.aiExcluded).map((c) => c.id));
   const pool = items.filter(
-    (i) => i.status !== 'trashed' && !i.aiRestricted && (!i.collectionId || !excludedCols.has(i.collectionId)),
+    (i) => i.status !== 'trashed' && !i.deletedAt && !i.aiRestricted && (!i.collectionId || allowedCols.has(i.collectionId)),
   );
-  if (!selectedIds || selectedIds.length === 0) return pool;
+  if (selectedIds === undefined) return pool;
   const selSet = new Set(selectedIds);
   return pool.filter((i) => selSet.has(i.id));
 }
@@ -152,6 +155,14 @@ export async function runQuivraAI(params: {
     };
   }
 
+  // Reject before contacting a legacy deployment that treats [] as automatic retrieval.
+  if (params.selectedItemIds?.length === 0) {
+    return { ok: false, errorCode: 'EMPTY_SELECTION', error: 'Choose a source or explicitly switch to workspace search.' };
+  }
+  if (params.action === 'chat-only' && (params.selectedItemIds || params.collectionId || params.selectionText)) {
+    return { ok: false, errorCode: 'INVALID_REQUEST', error: 'Chat only cannot include knowledge sources.' };
+  }
+  if (params.signal?.aborted) return {ok: false, errorCode: 'CANCELLED', error: 'Generation stopped.'};
   let token = '';
   let fnUrl = '';
   try {
@@ -163,6 +174,10 @@ export async function runQuivraAI(params: {
   }
 
   const wantStream = Boolean(params.onToken);
+  const selectedItemIds = params.selectedItemIds?.map(toCloudUuid);
+  const permitted = params.action === 'chat-only' ? [] : selectedItemIds;
+  const timeout = AbortSignal.timeout(90_000);
+  const signal = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout;
 
   try {
     const res = await fetch(fnUrl, {
@@ -172,13 +187,14 @@ export async function runQuivraAI(params: {
         apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? '',
         'Content-Type': 'application/json',
       },
-      signal: params.signal ? AbortSignal.any([params.signal, AbortSignal.timeout(90_000)]) : AbortSignal.timeout(90_000),
+      signal,
+      cache: 'no-store',
       body: JSON.stringify({
         action: params.action,
         workspaceId: params.workspaceId,
         mode: params.mode ?? 'ask',
         prompt: params.prompt,
-        selectedItemIds: params.selectedItemIds?.map(toCloudUuid),
+        selectedItemIds,
         collectionId: params.collectionId ? toCloudUuid(params.collectionId) : undefined,
         studioAction: params.studioAction,
         selectionText: params.selectionText?.slice(0, 6000),
@@ -207,69 +223,7 @@ export async function runQuivraAI(params: {
     }
 
     if (wantStream && res.body && res.headers.get('content-type')?.includes('text/event-stream')) {
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let accumulated = '';
-      let completed = false;
-      let streamCitations: VerifiedCitation[] = [];
-      let streamModel = params.settings.modelName;
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() ?? '';
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data:')) continue;
-          const jsonStr = trimmed.slice(5).trim();
-          if (jsonStr === '[DONE]') {
-            completed = true;
-            break;
-          }
-          if (!jsonStr) continue;
-          try {
-            const parsed = JSON.parse(jsonStr) as {
-              quivra_citations?: VerifiedCitation[];
-              model?: string;
-              choices?: Array<{ delta?: { content?: string } }>;
-            };
-            if (parsed.quivra_citations) {
-              streamCitations = parsed.quivra_citations;
-              if (parsed.model) streamModel = parsed.model;
-              params.onToken?.(accumulated, streamCitations, streamModel);
-              continue;
-            }
-            const delta = parsed.choices?.[0]?.delta?.content;
-            if (delta) {
-              accumulated += delta;
-              params.onToken?.(accumulated, streamCitations, streamModel);
-            }
-          } catch {
-            await reader.cancel();
-            return { ok: false, errorCode: 'INVALID_STREAM', error: 'The response was unreadable. Retry your question.' };
-          }
-        }
-        if (completed) {
-          await reader.cancel();
-          break;
-        }
-      }
-      if (!completed || !accumulated.trim()) {
-        return { ok: false, errorCode: 'INCOMPLETE_STREAM', error: 'The response stopped early. Retry your question to finish.' };
-      }
-
-      const finalResult: QuivraAIResponse = {
-        ok: true,
-        output: accumulated,
-        model: streamModel,
-        citations: streamCitations,
-      };
-
-      return finalResult;
+      return await readGroqStream(res.body, {onToken: params.onToken, permitted, signal});
     }
 
     const data = (await res.json()) as {
@@ -285,13 +239,14 @@ export async function runQuivraAI(params: {
       ok: true,
       output: data.output,
       model: data.model,
-      citations: data.citations ?? [],
+      citations: readCitations(data.citations, permitted),
       usage: data.usage,
     };
 
     return result;
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
+    if (timeout.aborted) return {ok: false, errorCode: 'TIMEOUT', error: 'Groq took too long. Retry or use local search.'};
+    if (params.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
       return { ok: false, errorCode: 'CANCELLED', error: 'Generation cancelled.' };
     }
     const raw = err instanceof Error ? err.message : '';

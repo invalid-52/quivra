@@ -55,6 +55,7 @@ import {
   ensureUserProfile,
   ensureUserWorkspace,
   flushSyncQueue,
+  guestCopyId,
   migrateGuestDataToAccount,
   pullWorkspaceFromCloud,
   resolveConflictChoice,
@@ -115,7 +116,7 @@ export interface WorkspaceContextValue {
   createLink: (sourceId: string, targetId: string, relationType?: RelationType, note?: string) => Promise<KnowledgeLink | null>;
   deleteLink: (id: string) => Promise<void>;
 
-  addAttachment: (att: Omit<AttachmentRecord, 'id' | 'createdAt'>) => Promise<AttachmentRecord>;
+  addAttachment: (att: Omit<AttachmentRecord, 'id' | 'createdAt'> & Partial<Pick<AttachmentRecord, 'id' | 'createdAt'>>) => Promise<AttachmentRecord>;
   removeAttachment: (id: string) => Promise<void>;
 
   createFlashcard: (card: Pick<Flashcard, 'front' | 'back' | 'deck' | 'itemId'>) => Promise<Flashcard>;
@@ -132,7 +133,7 @@ export interface WorkspaceContextValue {
   createTemplate: (tpl: Omit<KnowledgeTemplate, 'id' | 'isBuiltIn'>) => Promise<void>;
   deleteTemplate: (id: string) => Promise<void>;
 
-  updatePreferences: (patch: Partial<WorkspacePreferences>) => Promise<void>;
+  updatePreferences: (patch: Partial<WorkspacePreferences>) => Promise<boolean>;
   consolidateTag: (variants: string[], canonical: string) => Promise<number>;
   promoteIdeaToCollection: (itemId: string) => Promise<Collection | null>;
   loadDemoWorkspaceData: () => Promise<void>;
@@ -195,7 +196,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [templates, setTemplates] = useState<KnowledgeTemplate[]>([]);
   const [preferences, setPreferences] = useState<WorkspacePreferences>(loadBootPreferences);
 
-  const readDestination = (): DestinationId => DEFAULT_NAV_ORDER.find(id => '/' + id === window.location.pathname) ?? 'today';
+  const readDestination = (): DestinationId => location.pathname === '/login' ? 'account' : DEFAULT_NAV_ORDER.find(id => '/' + id === window.location.pathname) ?? 'today';
   const [destination, setCurrentDestination] = useState<DestinationId>(readDestination);
   const setDestination = useCallback((next: DestinationId) => {
     if (!DEFAULT_NAV_ORDER.includes(next)) return;
@@ -293,6 +294,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
       if (!stillActive()) return;
       setItems(currentItems);
+      if (location.pathname === '/studio') {
+        try {
+          const last = sessionStorage.getItem('quivra-recent:' + scope);
+          if (last && currentItems.some(item => item.id === last && item.status !== 'trashed'))
+            setSelectedItemId(previous => previous ?? last);
+        } catch { /* optional navigation state */ }
+      }
       setCollections(snap.collections);
       setLinks(snap.links);
       setRevisions(snap.revisions);
@@ -316,7 +324,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setSyncConflicts(conf);
       setLastSyncedAt(meta?.lastSyncedAt ?? null);
       setLastSyncError(meta?.lastSyncError ?? null);
-      setGuestItemCount(guestSnap ? guestSnap.items.length : 0);
+      const known = new Set(snap.items.map(item=>item.id));
+      setGuestItemCount(guestSnap?.items.filter(item=>!known.has(item.id) && !known.has(guestCopyId(scope,item.id))).length ?? 0);
     } catch (err) {
       pushToast({
         tone: 'error',
@@ -525,17 +534,19 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         const query = new URLSearchParams(window.location.search);
         const hash = new URLSearchParams(window.location.hash.slice(1));
         const code = query.get('code');
-        const failure = query.get('error_description') || query.get('error') ||
-          hash.get('error_description') || hash.get('error');
-        if (failure || !code) {
+        const failure = query.get('error') || hash.get('error');
+        if (failure || query.has('error_description') || hash.has('error_description') || !code) {
+          window.history.replaceState({}, '', '/auth/callback');
           acceptSession(data.session);
-          setAuthCallback({ active:true, processing:false, error:failure || 'No authorization code was returned. Please sign in again.' });
+          setAuthCallback({ active:true, processing:false, error: failure === 'access_denied'
+            ? 'User cancelled login' : 'The sign-in link is incomplete or expired. Please try again.' });
           return;
         }
         pendingExchange.current ??= client.auth.exchangeCodeForSession(code);
         const result = await pendingExchange.current;
         if (!mounted) return;
         if (result.error || !result.data.session) {
+          window.history.replaceState({}, '', '/auth/callback');
           acceptSession(data.session);
           setAuthCallback({active:true, processing:false, error:'This link is invalid or expired. Request a new link in this browser.'});
           return;
@@ -547,14 +558,17 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           sessionStorage.removeItem('quivra-auth-return-dest');
         } catch { /* The callback can still open Account. */ }
         const next = !recovery && destination && DEFAULT_NAV_ORDER.includes(destination) ? destination : 'account';
-        window.history.replaceState({}, '', '/' + next + (recovery ? '?recovery' : ''));
+        window.history.replaceState(recovery ? {recoveryUser: result.data.session.user.id} : {}, '', '/' + next + (recovery ? '?recovery' : ''));
         setCurrentDestination(next);
         setAuthCallback({active:false, processing:false, error:null});
         acceptSession(result.data.session);
       };
       void bootstrap().catch(() => {
         if (!mounted) return;
-        if (isCallbackRoute) setAuthCallback({active:true, processing:false, error:'Sign-in could not finish. Check your connection and retry.'});
+        if (isCallbackRoute) {
+          window.history.replaceState({}, '', '/auth/callback');
+          setAuthCallback({active:true, processing:false, error:'Sign-in could not finish. Check your connection and retry.'});
+        }
         acceptSession(null);
       });
       return () => {
@@ -611,6 +625,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       categoryColors: { ...prefsRef.current.categoryColors, ...(patch.categoryColors ?? {}) },
       ai: { ...prefsRef.current.ai, ...(patch.ai ?? {}) },
     };
+    const previous = prefsRef.current;
+    const scope = authUserRef.current?.id ?? 'guest';
+    const name = patch.terminology?.assistant ?? patch.ai?.assistantName;
+    if (name?.trim()) {
+      next.terminology.assistant = name.trim();
+      next.ai.assistantName = name.trim();
+    }
     prefsRef.current = next;
     setPreferences(next);
     applyThemeToDocument(next);
@@ -631,26 +652,31 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       // ignore localStorage quota
     }
     try {
-      await savePreferences(next);
-      await refreshSyncIndicators();
-    } catch (err) {
-      pushToast({
-        tone: 'error',
-        message: err instanceof Error ? err.message : 'Failed to save workspace preferences.',
-      });
+      await savePreferences(next,{scope});
+    } catch {
+      if (prefsRef.current === next && (authUserRef.current?.id ?? 'guest') === scope) {
+        prefsRef.current = previous;
+        setPreferences(previous);
+        applyThemeToDocument(previous);
+        pushToast({tone:'error',message:'Unable to save these preferences on this device.'});
+      }
+      return false;
     }
-  }, [pushToast]);
+    await refreshSyncIndicators().catch(() => setSyncState('error'));
+    return true;
+  }, [pushToast,refreshSyncIndicators]);
 
   const selectItem = useCallback((id: string | null, options?: { openInStudio?: boolean }) => {
     setSelectedItemId(id);
     if (id) {
-      if (!options?.openInStudio && window.innerWidth >= 1120) setInspectorOpen(true);
+      setInspectorOpen(!options?.openInStudio);
+      try { sessionStorage.setItem('quivra-recent:' + (authUserRef.current?.id ?? 'guest'), id); } catch { /* optional navigation state */ }
       const now = Date.now();
       setItems((prev) =>
         prev.map((item) => {
           if (item.id !== id) return item;
           const updated = { ...item, accessedAt: now };
-          void putItem(updated);
+          void putItem(updated, {skipQueue: true}).catch(() => {});
           return updated;
         }),
       );
@@ -921,21 +947,30 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     setLinks((prev) => prev.filter((l) => l.id !== id));
   }, []);
 
-  const addAttachment = useCallback(async (att: Omit<AttachmentRecord, 'id' | 'createdAt'>) => {
+  const addAttachment = useCallback(async (att: Omit<AttachmentRecord, 'id' | 'createdAt'> & Partial<Pick<AttachmentRecord, 'id' | 'createdAt'>>) => {
+    const owner = authUser?.id ?? 'guest';
+    if ((authUserRef.current?.id ?? 'guest') !== owner) throw Error('Account changed.');
+    if (att.storagePath && (!workspaceId || !authUser || !att.id || !att.storagePath.startsWith(owner+'/'+workspaceId+'/'))) {
+      throw Error('File does not belong to this workspace.');
+    }
     const rec: AttachmentRecord = {
       ...att,
-      id: generateId('att'),
-      createdAt: Date.now(),
+      id: att.storagePath && att.id ? att.id : generateId('att'),
+      createdAt: att.createdAt ?? Date.now(),
     };
-    await putAttachment(rec);
-    setAttachments((prev) => [...prev, rec]);
+    // Vault uploads already wrote metadata. Device-only files have no server path.
+    await putAttachment(rec,{skipQueue:true,scope:owner});
+    if ((authUserRef.current?.id ?? 'guest') === owner) {
+      setAttachments(prev=>[...prev.filter(file=>file.id!==rec.id),rec]);
+    }
     return rec;
-  }, []);
+  }, [authUser?.id,workspaceId]);
 
   const removeAttachment = useCallback(async (id: string) => {
-    await deleteAttachmentRecord(id);
-    setAttachments((prev) => prev.filter((a) => a.id !== id));
-  }, []);
+    const owner=authUser?.id ?? 'guest';
+    await deleteAttachmentRecord(id,{scope:owner,skipQueue:true});
+    if ((authUserRef.current?.id ?? 'guest') === owner) setAttachments(prev=>prev.filter(a=>a.id!==id));
+  }, [authUser?.id]);
 
   const createFlashcard = useCallback(async (card: Pick<Flashcard, 'front' | 'back' | 'deck' | 'itemId'>) => {
     const now = Date.now();
@@ -1308,11 +1343,15 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const migrateGuestToAccount = useCallback(async () => {
     if (!authUserRef.current || !workspaceIdRef.current) return 0;
-    const count = await migrateGuestDataToAccount(authUserRef.current.id, workspaceIdRef.current);
+    const owner = authUserRef.current.id;
+    const count = await migrateGuestDataToAccount(owner);
+    if (authUserRef.current?.id !== owner) return count;
     await hydrate(false);
-    pushToast({ tone: 'success', message: `Migrated ${count} guest item(s) to your cloud workspace.` });
+    if (authUserRef.current?.id !== owner) return count;
+    pushToast({tone:'info',message:count+' guest items copied locally. Check Sync & Vault for cloud progress.'});
+    await syncNow();
     return count;
-  }, [hydrate, pushToast]);
+  }, [hydrate, syncNow, pushToast]);
 
   const deleteAccountCloudData = useCallback(async () => {
     if (!supabase || !authUserRef.current) return { ok: false, error: 'Not authenticated.' };

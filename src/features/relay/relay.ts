@@ -48,10 +48,17 @@ export function detect(content: string): Kind {
   return 'text';
 }
 export function formatCode(value: string) {
-  const input = value
-    .trim()
-    .replace(/^https?:\/\/[^/]+\/relay\/?#/i, '')
-    .toUpperCase();
+  let input = value.trim();
+  if (input.includes(':') || input.includes('#') || input.includes('/')) {
+    try {
+      const url = new URL(input);
+      if (![location.origin,'https://quivra-seven.vercel.app'].includes(url.origin) ||
+          url.username || url.password || url.search || !/^\/relay\/?$/.test(url.pathname) ||
+          !url.hash || /[\\\s]/.test(input)) return '';
+      input = url.hash.slice(1);
+    } catch { return ''; }
+  }
+  input = input.toUpperCase();
   // Keep partially typed prefixes editable, including when backspacing.
   if ('QVR-'.startsWith(input)) return input;
   const compact = input.replace(/[-\s]/g, '');
@@ -164,8 +171,15 @@ export async function relayRequest<T>(
 
 // Workspace snapshots travel only in memory until the sender confirms publication.
 let draft: { title: string; content: string } | null = null;
+export function snapshotText(value:string) {
+  return value
+    .replace(/!\[[^\]\n]*\]\(data:[^)\n]*\)/gi,'[embedded file omitted]')
+    .replace(/\bdata:[^\s;,]+;base64,[a-z\d+/=]+/gi,'[embedded file omitted]')
+    .replace(/https?:\/\/[^\s<>)]*\/storage\/v1\/object\/(?:sign|authenticated)\/[^\s<>)]*/gi,'[private link omitted]')
+    .replace(/(?:file:\/\/\/|[A-Za-z]:\\(?:Users|Documents and Settings)\\)[^\n)]*/gi,'[local path omitted]');
+}
 export function shareSnapshot(title: string, content: string) {
-  draft = { title, content };
+  draft = { title:snapshotText(title), content:snapshotText(content) };
   history.pushState({}, '', '/relay?create');
   window.dispatchEvent(new PopStateEvent('popstate'));
 }

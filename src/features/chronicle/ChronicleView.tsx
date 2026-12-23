@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Calendar, Clock, GitCommit, Link2, Sparkles } from 'lucide-react';
 import { useWorkspace } from '../../app/WorkspaceContext';
 import { formatDateISO, formatReadableDate } from '../../utils/dates';
-import { runQuivraAI } from '../../intelligence/quivraIntelligence';
+import { filterAuthorizedKnowledge, runQuivraAI } from '../../intelligence/quivraIntelligence';
 import { MarkdownView } from '../../components/MarkdownView';
 
 type TimeScale = 'day' | 'week' | 'month' | 'year';
@@ -16,6 +16,7 @@ interface TimelineEvent {
   title: string;
   detail: string;
   itemId?: string;
+  collectionId?: string;
 }
 
 function getBucketKey(ts: number, scale: TimeScale): string {
@@ -32,7 +33,7 @@ function getBucketKey(ts: number, scale: TimeScale): string {
 }
 
 export function ChronicleView() {
-  const { items, collections, links, revisions, preferences, workspaceId, selectItem, pushToast } = useWorkspace();
+  const { items, collections, links, revisions, preferences, workspaceId, selectItem, setDestination, setSelectedCollectionId, pushToast } = useWorkspace();
   const [scale, setScale] = useState<TimeScale>('day');
   const [kindFilter, setKindFilter] = useState<EventKind>('all');
   const [reflectBusy, setReflectBusy] = useState(false);
@@ -102,6 +103,7 @@ export function ChronicleView() {
     for (const col of collections) {
       list.push({
         id: `col_${col.id}`,
+        collectionId: col.id,
         timestamp: col.createdAt,
         dateOrigin: 'Collection Created',
         kind: 'collection',
@@ -143,7 +145,7 @@ export function ChronicleView() {
         <div>
           <h2 style={{ fontSize: '1.35rem', fontWeight: 700 }}>Chronicle — Knowledge Timeline</h2>
           <p style={{ fontSize: '0.86rem', color: 'var(--text-muted)' }}>
-            Verified chronological record of captures, recorded revisions, connections, and event dates.
+            Follow a note from its first draft through edits, links and events.
           </p>
         </div>
 
@@ -164,12 +166,18 @@ export function ChronicleView() {
             className="btn btn-sm"
             disabled={reflectBusy}
             onClick={async () => {
+              const recent=filterAuthorizedKnowledge(items,collections).sort((a,b)=>b.updatedAt-a.updatedAt).slice(0,Math.min(8,preferences.ai.maxContextItems || 8));
+              if (!recent.length) {
+                pushToast({tone:'warning',message:'No eligible notes to reflect on.'});
+                return;
+              }
               setReflectBusy(true);
               const res = await runQuivraAI({
                 settings: preferences.ai,
                 workspaceId,
                 action: 'reflect',
-                prompt: `Summarize recent knowledge progress across ${scale} scale (${items.length} stored items, ${links.length} links, ${collections.length} collections).`,
+                selectedItemIds: recent.map(item=>item.id),
+                prompt: 'Reflect on the most recently edited notes at the '+scale+' scale. Use only these sources.',
               });
               setReflectBusy(false);
               if (res.ok && res.output) {
@@ -287,7 +295,10 @@ export function ChronicleView() {
                           {ev.title}
                         </button>
                       ) : (
-                        <strong style={{ fontSize: '0.9rem' }}>{ev.title}</strong>
+                        <button type="button" className="table-title" onClick={()=>{
+                          setSelectedCollectionId(ev.collectionId ?? null);
+                          setDestination('collections');
+                        }}>{ev.title}</button>
                       )}
                       <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{ev.detail}</p>
                     </div>

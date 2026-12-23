@@ -1,12 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Brain, CheckCircle2, Plus, RotateCw, Sparkles, Trash2 } from 'lucide-react';
 import { useWorkspace } from '../../app/WorkspaceContext';
 import type { ReviewLog } from '../../types/quivra';
 import { formatRelativeTime } from '../../utils/dates';
-import { runQuivraAI } from '../../intelligence/quivraIntelligence';
+import { filterAuthorizedKnowledge, runQuivraAI } from '../../intelligence/quivraIntelligence';
 
 export function RecallView() {
-  const { items, flashcards, reviewLogs, preferences, workspaceId, createFlashcard, reviewFlashcard, deleteFlashcard, pushToast } = useWorkspace();
+  const { items, collections, selectItem, flashcards, reviewLogs, preferences, workspaceId, createFlashcard, reviewFlashcard, deleteFlashcard, pushToast } = useWorkspace();
 
   const [front, setFront] = useState('');
   const [back, setBack] = useState('');
@@ -19,9 +19,13 @@ export function RecallView() {
 
   const now = Date.now();
   const dueCards = useMemo(() => flashcards.filter((f) => f.dueAt <= now).sort((a, b) => a.dueAt - b.dueAt), [flashcards, now]);
-  const currentCard = dueCards[0] ?? null;
+  const [reviewed,setReviewed] = useState(0);
+  const ratingPending = useRef(false);
+  const currentCard = reviewed < 5 ? dueCards[0] : undefined;
+  const source = items.find(i=>i.id===currentCard?.itemId && i.status!=='trashed');
+  useEffect(()=>{setRevealed(false);setCustomDays('')},[currentCard?.id]);
 
-  const activeItems = useMemo(() => items.filter((i) => i.status !== 'trashed').slice(0, 60), [items]);
+  const activeItems = useMemo(() => items.filter((i) => i.status !== 'trashed'), [items]);
 
   const handleCreateCard = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -39,6 +43,7 @@ export function RecallView() {
 
   const handleDraftFromItem = (itemId: string) => {
     setLinkedItemId(itemId);
+    setAiStudySet(null);
     const it = items.find((i) => i.id === itemId);
     if (!it) return;
     setFront(`Key concept from "${it.title}"?`);
@@ -46,12 +51,40 @@ export function RecallView() {
   };
 
   const handleRate = async (rating: ReviewLog['rating']) => {
-    if (!currentCard) return;
+    if (!currentCard || ratingPending.current || !revealed) return;
     const override = customDays.trim() ? Number(customDays) : undefined;
-    await reviewFlashcard(currentCard.id, rating, Number.isFinite(override) ? override : undefined);
-    setRevealed(false);
-    setCustomDays('');
+    if (override!==undefined && (!Number.isInteger(override) || override<1 || override>3650)) {
+      pushToast({tone:'warning',message:'Choose a whole number between 1 and 3,650 days.'});
+      return;
+    }
+    ratingPending.current=true;
+    try {
+      await reviewFlashcard(currentCard.id, rating, override);
+      setReviewed(n=>n+1);
+      setRevealed(false);
+      setCustomDays('');
+    } catch {
+      pushToast({tone:'error',message:'Your rating was not saved. Try again.'});
+    } finally {
+      ratingPending.current=false;
+    }
   };
+
+  useEffect(()=>{
+    const key = (e: KeyboardEvent)=>{
+      if (!currentCard || e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey ||
+          (e.target instanceof Element && e.target.closest('input,textarea,select,[contenteditable],dialog,[role=dialog]'))) return;
+      if (!revealed && e.code==='Space' && !(e.target instanceof Element && e.target.closest('button,a,summary'))) {
+        e.preventDefault();setRevealed(true);
+      }
+      if (revealed && /^[1-4]$/.test(e.key)) {
+        e.preventDefault();
+        void handleRate((['again','hard','good','easy'] as const)[Number(e.key)-1]);
+      }
+    };
+    window.addEventListener('keydown',key);
+    return ()=>window.removeEventListener('keydown',key);
+  });
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -62,7 +95,7 @@ export function RecallView() {
             Recall Engine
           </h2>
           <p style={{ fontSize: '0.86rem', color: 'var(--text-muted)' }}>
-            Transparent spaced-review flashcards and active recall without manipulative streaks.
+            Review up to five due cards at a time. Each rating saves your place.
           </p>
         </div>
 
@@ -76,12 +109,14 @@ export function RecallView() {
       {/* Active Review Session */}
       {flashcards.length === 0 ? (
         <div className="atlas-card" style={{ textAlign: 'center', padding: '40px 20px' }}>
-          <img src="/assets/illustrations/recall-empty.svg" alt="" style={{ width: 210, margin: '0 auto 12px', display: 'block' }} />
+          <img className="paper-empty" src="/assets/art/bloom-960.webp" alt="" style={{ width: 210, margin: '0 auto 12px', display: 'block' }} />
           <h3>No Revision Cards Yet</h3>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.86rem', marginTop: 4 }}>
             Convert any note into a flashcard or Q&A pair below to schedule calm, spaced review.
           </p>
         </div>
+      ) : reviewed>=5 && dueCards.length ? (
+        <div className="atlas-card"><h3>Five cards reviewed</h3><button className="btn btn-primary" onClick={()=>setReviewed(0)}>Review next set</button></div>
       ) : currentCard ? (
         <div className="atlas-card" style={{ borderTop: '3px solid var(--accent-primary)', padding: 22 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
@@ -93,6 +128,12 @@ export function RecallView() {
 
           <h3 style={{ fontSize: '1.15rem', marginBottom: 14 }}>{currentCard.front}</h3>
 
+          {source && <details key={currentCard.id} className="recall-origin">
+            <summary>Reveal source · {source.title}</summary>
+            <p>{source.content.slice(0,600)}</p>
+            <button className="btn btn-sm" onClick={()=>selectItem(source.id,{openInStudio:true})}>Open source</button>
+          </details>}
+          <p className="review-help">{revealed?'Rate with 1 · Again, 2 · Hard, 3 · Good or 4 · Easy.':'Press Space to reveal the answer.'}</p>
           {!revealed ? (
             <button type="button" className="btn btn-primary" onClick={() => setRevealed(true)}>
               <RotateCw size={14} /> Reveal Answer
@@ -176,7 +217,10 @@ export function RecallView() {
               disabled={!linkedItemId || aiStudyBusy}
               onClick={async () => {
                 const chosen = items.find((i) => i.id === linkedItemId);
-                if (!chosen) return;
+                if (!chosen || !filterAuthorizedKnowledge([chosen], collections).length) {
+                  pushToast({tone:'warning',message:'This note is unavailable for AI.'});
+                  return;
+                }
                 setAiStudyBusy(true);
                 const res = await runQuivraAI({
                   settings: preferences.ai,

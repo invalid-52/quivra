@@ -1,0 +1,17 @@
+@font-face{font-family:Playfair;src:url("/assets/fonts/PlayfairDisplay_400Regular.ttf");font-display:swap}
+@font-face{font-family:Playfair;src:url("/assets/fonts/PlayfairDisplay_400Regular_Italic.ttf");font-style:italic;font-display:swap}
+@font-face{font-family:DM;src:url("/assets/fonts/DMSans_400Regular.ttf");font-display:swap}
+@font-face{font-family:DM;src:url("/assets/fonts/DMSans_700Bold.ttf");font-weight:700;font-display:swap}
+@font-face{font-family:Mono;src:url("/assets/fonts/DMMono_400Regular.ttf");font-display:swap}
+:root,.cover{
+ --paper:#faf7ee;--leaf:#fffdf7;--wash:#f0ecde;--ink:#102848;--fade:#536176;--rule:#dcd9cd;
+ --accent:#b7391e;--fire:#ea4823;--sea:#194ca0;--on:#fffaf0;
+ --title:Playfair,Georgia,serif;--ui:DM,system-ui,sans-serif;--code:Mono,monospace;
+ --gap:24px;--ease:cubic-bezier(.19,.8,.26,1);--fast:140ms;--panel:270ms;--print:780ms
+}
+[data-mode=night]{--paper:#0e1c30;--leaf:#13263f;--wash:#1c3553;--ink:#fff3dd;--fade:#b9c8da;--rule:#354963;--accent:#ff9674;--on:#0e1c30;--sea:#a6c9ff;color-scheme:dark}
+[data-ink=pine],[data-ink=pine] .cover{--accent:#00654f;--fire:#138164}
+[data-ink=blue],[data-ink=blue] .cover{--accent:#134baf;--fire:#1d60c6}
+[data-mode=night][data-ink=pine]{--accent:#85ddc1}
+[data-mode=night][data-ink=blue]{--accent:#91c2ff}
+[data-density=compact]{--gap:14px}

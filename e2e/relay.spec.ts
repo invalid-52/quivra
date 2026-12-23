@@ -6,7 +6,7 @@ test('public landing, Relay navigation and mobile code entry', async ({
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('/');
   await expect(
-    page.getByRole('heading', { name: /Designed To Evolve/ }),
+    page.getByRole('heading', { name: /Your ideas/ }),
   ).toBeVisible();
   await expect(page.locator('video')).toHaveCount(0);
   await page.getByRole('link', { name: 'Relay', exact: true }).click();

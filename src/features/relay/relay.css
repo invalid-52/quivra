@@ -8,8 +8,7 @@
   scroll-padding-block: 20px;
   overflow-wrap: anywhere;
   font:
-    15px/1.55 Inter,
-    sans-serif;
+    15px/1.55 var(--ui);
 }
 .relay-page header,
 .relay-page nav,
@@ -49,8 +48,7 @@
 }
 .relay-intro h1 {
   font:
-    500 clamp(32px, 6vw, 64px)/1.1 Manrope,
-    sans-serif;
+    400 clamp(38px, 6vw, 76px)/1.1 var(--title);
   letter-spacing: -0.06em;
   margin: 0;
 }
@@ -134,8 +132,7 @@
 }
 .relay-surface h2 {
   font:
-    600 23px Manrope,
-    sans-serif;
+    400 28px var(--title);
   letter-spacing: -0.035em;
   margin: 0 0 16px;
 }
@@ -407,3 +404,36 @@
 .relay-source .hljs-title {
   color: var(--accent-primary);
 }
+
+.relay-page{padding-inline:max(5vw,calc((100vw - 1100px)/2));min-height:100dvh;height:auto}
+.relay-brand{font:700 22px var(--ui);letter-spacing:-.06em}
+.relay-brand img{width:36px}
+.relay-intro h1 i{font-style:normal;color:var(--accent)}
+.relay-intro p{font-size:17px}
+.relay-desk{display:grid;grid-template-columns:100%;align-items:start;gap:clamp(18px,3vw,48px)}
+.relay-desk[data-postcard=true]{grid-template-columns:minmax(0,1.55fr) minmax(0,1fr)}
+.relay-letter,.relay-postcard{min-width:0;border:1px solid var(--rule);border-radius:18px;background:var(--sheet);overflow:hidden}
+.relay-letter{padding:clamp(14px,2vw,28px)}
+.relay-page nav{border:none;gap:8px;flex-wrap:wrap}
+.relay-page button,.relay-page nav button{border:1px solid var(--rule);border-radius:99px;font-size:14px;font-weight:700}
+.relay-page nav [aria-pressed=true],.relay-page .relay-primary{background:var(--ink);color:var(--on);border-color:var(--ink)}
+.relay-retrieve{max-width:none;border:0;padding:0}
+.relay-surface{padding:22px 0 0}
+.relay-page input:not([type=checkbox]),.relay-page textarea,.relay-page select{background:var(--paper);max-width:100%;min-width:0;font-size:16px}
+.relay-page input.relay-code{font:400 clamp(16px,2vw,25px) var(--mono);letter-spacing:.06em}
+.relay-postcard img{width:100%;aspect-ratio:2.12;object-fit:cover;object-position:100% center;display:block}
+.relay-postcard div{padding:24px}
+.relay-postcard span{display:flex;align-items:center;gap:10px;letter-spacing:.08em;text-transform:uppercase;font:11px var(--mono)}
+.relay-postcard p{font:400 clamp(36px,4.1vw,54px)/1.12 var(--title);letter-spacing:-.05em;margin:16px 0 0}
+.relay-page footer{margin-top:30px}
+.relay-flight{color:var(--accent);position:absolute;right:24px;top:24px;animation:flight .48s var(--ease)}
+@keyframes flight{from{transform:translate(-60px,22px) rotate(25deg) scale(.35);opacity:0}}
+@media(max-width:940px){.relay-desk[data-postcard=true]{grid-template-columns:100%}.relay-postcard{display:none}}
+@media(max-width:590px){
+ .relay-page nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+ .relay-page nav button{font-size:12px;padding:9px 2px;border-radius:14px;line-height:1.2}
+ .relay-page input.relay-code{font-size:clamp(14px,4.35vw,18px)}
+ .relay-page header{padding-block:14px}
+ .relay-flight{display:none}
+}
+[data-motion=reduced] .relay-flight{animation:none}

@@ -1,26 +1,12 @@
-import { shareSnapshot } from '../relay/relay';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { marked } from 'marked';
 import {
-  AlertCircle,
-  BookOpen,
-  Compass,
-  Copy,
-  FilePlus2,
-  GitCompare,
-  HelpCircle,
-  Layers,
-  Lightbulb,
-  RefreshCw,
-  Send,
-  ShieldCheck,
-  Sparkles,
-  Square,
-  Plus,
-  Pin,
-  Check,
-  X,
+  AlertCircle, ArrowDown, ArrowUpRight, Copy, History, Layers, Pin, Plus, RefreshCw,
+  Search, Send, Sparkles, Square, X,
 } from 'lucide-react';
+import { LensActions, LensSheet } from './LensActions';
+import { LensSources, type Preview } from './LensSources';
+import { formatReferences, prepareTurn, safeHistory, searchPassages, type Scope } from './lensTools';
 import { useWorkspace } from '../../app/WorkspaceContext';
 import {
   filterAuthorizedKnowledge,
@@ -28,7 +14,8 @@ import {
   type LensMode,
   type QuivraAIAction,
 } from '../../intelligence/quivraIntelligence';
-import { MarkdownView } from '../../components/MarkdownView';
+import { renderSafeMarkdown } from '../../utils/markdown';
+import DOMPurify from 'dompurify';
 import { safeCopyToClipboard } from '../../utils/security';
 import { GoogleSignInButton } from '../../components/GoogleSignInButton';
 
@@ -61,10 +48,19 @@ function LensAnswer({ message, streaming }: { message: LensMessage; streaming: b
       .lexer(message.content)
       .flatMap((token) => (token.type === 'code' && typeof token.text === 'string' ? [token.text] : []));
   }, [message.content, streaming]);
+  const rendered = useMemo(() => {
+    if (streaming) return '';
+    const text = formatReferences(message.content, message.citations);
+    return DOMPurify.sanitize(renderSafeMarkdown(text), {
+      FORBID_TAGS: ['img', 'button', 'input', 'audio', 'video', 'source', 'picture', 'object', 'iframe', 'style', 'form'],
+      ADD_ATTR: ['target', 'rel'],
+    });
+  }, [message.content, message.citations, streaming]);
+  if (streaming && message.content) return <p className="lens-progress">{formatReferences(message.content, message.citations)}</p>;
   if (!message.content) return <span role="status">Connecting to Groq…</span>;
   return (
     <>
-      <MarkdownView content={message.content} />
+      <div className="quivra-prose" dangerouslySetInnerHTML={{__html: rendered}} />
       {snippets.map((snippet, index) => (
         <button
           key={index}
@@ -95,49 +91,49 @@ const LENS_MODES: Array<{
   {
     id: 'ask',
     label: 'Ask',
-    description: 'Converse with retrieved notes & get grounded citations',
+    description: 'Ask a question about your sources or a new idea.',
     starter: 'What are the key themes and decisions across my notes?',
     action: 'lens',
   },
   {
     id: 'research',
     label: 'Research',
-    description: 'Detect knowledge gaps, contradictions & next inquiries',
+    description: 'Compare evidence and find gaps.',
     starter: 'Analyze my selected notes for unanswered questions and research gaps.',
     action: 'gaps',
   },
   {
     id: 'connect',
     label: 'Connect',
-    description: 'Interpret non-obvious relationships across concepts',
+    description: 'Look for connections between sources.',
     starter: 'Explain meaningful potential connections between these items.',
     action: 'synapse-interpret',
   },
   {
     id: 'create',
     label: 'Create',
-    description: 'Synthesize multiple notes into briefs, reports & overviews',
-    starter: 'Synthesize selected notes into a structured architecture briefing.',
+    description: 'Draft a brief, report or outline.',
+    starter: 'Use the available evidence to draft a short, structured brief.',
     action: 'synthesize',
   },
   {
     id: 'learn',
     label: 'Learn',
-    description: 'Generate flashcards, practice quizzes & study explanations',
+    description: 'Turn a subject into review questions.',
     starter: 'Create active recall flashcards and short-answer questions from these notes.',
     action: 'recall-draft',
   },
   {
     id: 'organize',
     label: 'Organize',
-    description: 'Extract reviewable action items & triage structure',
-    starter: 'Extract actionable next steps and unresolved decisions for review.',
+    description: 'Suggest collections, tags and next steps.',
+    starter: 'Group these by theme. Suggest collections, tags and actionable next steps.',
     action: 'action-extract',
   },
   {
     id: 'reflect',
     label: 'Reflect',
-    description: 'Summarize recent capture momentum & emerging themes',
+    description: 'Compare notes and revisit open questions.',
     starter: 'Reflect on recent notes, open questions, and older ideas worth revisiting.',
     action: 'reflect',
   },
@@ -151,12 +147,9 @@ export function CognitiveLensView() {
     authUser,
     workspaceId,
     selectedItemId,
-    selectItem,
-    createItem,
-    createFlashcard,
+    tTerm,
     updatePreferences,
     syncNow,
-    pushToast,
     setDestination,
   } = useWorkspace();
 
@@ -164,7 +157,6 @@ export function CognitiveLensView() {
   const [threads, setThreads] = useState<Awaited<ReturnType<typeof listConversations>>>([]);
   const [historyQuery, setHistoryQuery] = useState('');
   const [archiveView, setArchiveView] = useState(false);
-  const [sourceQuery, setSourceQuery] = useState('');
   const [pendingSave, setPendingSave] = useState<Turn | null>(null);
   const [sendingConsent, setSendingConsent] = useState(false);
   const [retryQuestion, setRetryQuestion] = useState('');
@@ -198,7 +190,6 @@ export function CognitiveLensView() {
   const [prompt, setPrompt] = useState(() => readDraft(draftKey));
   const composer = useRef<HTMLTextAreaElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
-  const sourceSearch = useRef<HTMLInputElement>(null);
   const followStream = useRef(true);
   useEffect(() => {
     try {
@@ -215,10 +206,39 @@ export function CognitiveLensView() {
   const [messages, setMessages] = useState<LensMessage[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [showContextInspector, setShowContextInspector] = useState(
-    () => window.innerWidth >= 1350 && Boolean(authUser),
-  );
+  const defaultScope: Scope = preferences.ai.defaultScope ?? 'selected';
+  const [scope, setScope] = useState<Scope>(() => selectedItemId ? 'selected' :
+    authUser ? defaultScope : 'workspace');
+  const [localOnly, setLocalOnly] = useState(false);
+  const [localQuery, setLocalQuery] = useState('');
+  const [panel, setPanel] = useState<'auth' | 'sources' | 'history'>();
+  const [preview, setPreview] = useState<Preview>();
+  const [online, setOnline] = useState(navigator.onLine);
+  const [jump, setJump] = useState(false);
+  const [wide, setWide] = useState(window.innerWidth >= 1200);
+  const [keyboardOffset, setKeyboardOffset] = useState(0);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
 
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    function update() {
+      setOnline(navigator.onLine);
+      setWide(window.innerWidth >= 1200);
+      setKeyboardOffset(viewport && viewport.scale === 1 && window.innerWidth < 820
+        ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) : 0);
+    }
+    window.addEventListener('resize', update);
+    window.addEventListener('offline', update);
+    window.addEventListener('online', update);
+    viewport?.addEventListener('resize', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('offline', update);
+      window.removeEventListener('online', update);
+      viewport?.removeEventListener('resize', update);
+    };
+  }, []);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => () => abortRef.current?.abort(), []);
@@ -228,11 +248,6 @@ export function CognitiveLensView() {
   }, [messages]);
 
   const authorizedPool = useMemo(() => filterAuthorizedKnowledge(items, collections), [items, collections]);
-
-  const restrictedCount = useMemo(
-    () => items.filter((i) => i.status !== 'trashed').length - authorizedPool.length,
-    [items, authorizedPool],
-  );
 
   const currentModeDef = LENS_MODES.find((m) => m.id === mode) ?? LENS_MODES[0];
   const availableIds = useMemo(() => new Set(authorizedPool.map((item) => item.id)), [authorizedPool]);
@@ -247,44 +262,60 @@ export function CognitiveLensView() {
   const missingSource =
     selectedIds.some((id) => !availableIds.has(id)) ||
     Boolean(scopeCollectionId && !collections.some((c) => c.id === scopeCollectionId && !c.aiExcluded));
-  const canSend =
-    !busy && !needsConsent && !needsAuth && !pendingSave && !missingSource && selectedIds.length <= contextLimit;
-  const filteredSources = useMemo(
-    () =>
-      authorizedPool.filter(
-        (item) =>
-          (!scopeCollectionId || item.collectionId === scopeCollectionId) &&
-          item.title.toLowerCase().includes(sourceQuery.trim().toLowerCase()),
-      ),
-    [authorizedPool, scopeCollectionId, sourceQuery],
-  );
+  const local = localOnly || needsConsent || needsAuth || !online;
+  const empty = scope === 'selected' && !selectedIds.length;
+  const invalidContext = (scope==='chat' && local) || empty || missingSource || selectedIds.length > contextLimit || (scope === 'collection' && !scopeCollectionId);
+  const canSend = !busy && !pendingSave && !invalidContext;
+  const sourcePool = useMemo(() => {
+    if (scope === 'chat') return [];
+    if (scope === 'selected') return authorizedPool.filter(item => selectedIds.includes(item.id));
+    if (scope === 'collection') return authorizedPool.filter(item => item.collectionId === scopeCollectionId);
+    return authorizedPool;
+  }, [scope, scopeCollectionId, authorizedPool, selectedIds]);
+  const matches = useMemo(() => searchPassages(sourcePool, localQuery), [sourcePool, localQuery]);
+  const suggestedTerms = useMemo(() => {
+    const terms = new Set<string>();
+    for (const item of sourcePool) {
+      for (const tag of item.tags) if (tag.trim() && tag.length <= 32) terms.add(tag);
+      if (terms.size >= 3) break;
+    }
+    for (const item of sourcePool) {
+      if (terms.size >= 3) break;
+      if (item.title.trim()) terms.add(item.title.trim().slice(0, 26));
+    }
+    return [...terms].slice(0,3);
+  }, [sourcePool]);
   const visibleThreads = threads.filter(
     (t) => t.archived === archiveView && t.title.toLowerCase().includes(historyQuery.trim().toLowerCase()),
   );
-  const attachedItems = authorizedPool.filter((item) => selectedIds.includes(item.id));
-  const activeCollection = collections.find((c) => c.id === scopeCollectionId && !c.aiExcluded);
   useEffect(() => {
-    if (needsConsent || missingSource) abortRef.current?.abort();
-  }, [needsConsent, missingSource]);
+    if (needsConsent || missingSource || needsAuth) abortRef.current?.abort();
+  }, [needsConsent, missingSource, needsAuth]);
 
-  function clearContext() {
+  function chooseScope(choice: Scope) {
+    setScope(choice);
+    if (choice==='chat') setMode('ask');
     setScopeCollectionId('');
     setSelectedIds([]);
-    setSourceQuery('');
+    setPreview(undefined);
+    setLocalQuery('');
   }
-
-  function toggleSources() {
-    if (showContextInspector) {
-      setShowContextInspector(false);
-      composer.current?.focus();
-    } else {
-      setShowContextInspector(true);
-      requestAnimationFrame(() => sourceSearch.current?.focus());
+  function inspectSource(item?: Preview) {
+    setPreview(item);
+    if (item && !wide) setPanel('sources');
+    if (item && wide) requestAnimationFrame(() => document.querySelector<HTMLElement>('.lens-sources')?.scrollTo({top:0}));
+  }
+  function showSources() {
+    if (!wide) setPanel('sources');
+    else {
+      setPreview(undefined);
+      requestAnimationFrame(() => document.querySelector<HTMLSelectElement>('.lens-scope select')?.focus());
     }
   }
-
   function startConversation(question = '') {
     if (pendingSave && !window.confirm('The last response has not synced. Leave this conversation?')) return;
+    setLocalQuery('');
+    setEditing(false);
     setThreadId(generateId());
     setMessages([]);
     setPendingSave(null);
@@ -292,7 +323,7 @@ export function CognitiveLensView() {
     setRetryQuestion('');
     setPrompt(question);
     if (!question) {
-      clearContext();
+      chooseScope(defaultScope);
       setMode('ask');
     }
     composer.current?.focus();
@@ -311,13 +342,24 @@ export function CognitiveLensView() {
     }
   }
 
-  const handleToggleItem = (id: string) => {
-    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  };
+  function handleToggleItem(id: string) {
+    setScopeCollectionId('');
+    setScope('selected');
+    setSelectedIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+    setLocalQuery('');
+  }
 
   const handleSend = async (overridePrompt?: string, retry = false) => {
     const q = (overridePrompt ?? prompt).trim();
-    if (!authUser || !workspaceId || !canSend || !q || abortRef.current) return;
+    if (!canSend || !q || abortRef.current) return;
+    if (local) {
+      if (overridePrompt) return;
+      setLocalQuery(q);
+      setPrompt('');
+      setErrorMsg(null);
+      return;
+    }
+    if (!authUser || !workspaceId) return;
     if (q.length > promptLimit) {
       setErrorMsg('Shorten the prompt to 8,000 characters or fewer.');
       return;
@@ -327,47 +369,36 @@ export function CognitiveLensView() {
     setRetryQuestion('');
     retryRegeneration.current = retry;
     followStream.current = true;
-    const questionIndex = messages.map((m) => m.role).lastIndexOf('user');
-    const previous = retry && questionIndex >= 0 ? messages.slice(0, questionIndex) : messages;
-    const userMsg: LensMessage = {
-      id: retry ? (messages[questionIndex]?.id ?? generateId()) : generateId(),
-      role: 'user',
-      content: q,
-    };
-    const lastMessage = messages.at(-1);
-    const assistantId = retry && lastMessage?.role === 'assistant' ? lastMessage.id : generateId();
-    const historyPayload = previous
-      .filter((m) => !m.citations?.some((c) => !allowedByCloudId.has(c.id)))
-      .slice(-6)
-      .map(({ role, content }) => ({ role, content }));
-
-    setMessages([...previous, userMsg, { id: assistantId, role: 'assistant', content: '' }]);
+    setJump(false);
+    const {previous, question: userMsg, answer: placeholder} = prepareTurn(messages, q, retry);
+    const assistantId = placeholder.id;
+    const permitted = new Set(sourcePool.map(i => toCloudUuid(i.id)));
+    const historyPayload = safeHistory(previous, permitted);
+    setMessages([...previous, userMsg, placeholder]);
     setStreaming(true);
 
     const controller = new AbortController();
     abortRef.current = controller;
-
     try {
       const res = await runQuivraAI({
         settings: preferences.ai,
         workspaceId,
-        action: currentModeDef.action,
+        action: scope==='chat' ? 'chat-only' : currentModeDef.action,
         mode,
         prompt: q,
-        selectedItemIds: selectedIds.length > 0 ? selectedIds : undefined,
-        collectionId: scopeCollectionId || undefined,
+        selectedItemIds: scope === 'selected' ? selectedIds : undefined,
+        collectionId: scope === 'collection' ? scopeCollectionId : undefined,
         history: historyPayload,
         signal: controller.signal,
         onToken: (partial, citations, model) => {
-          setMessages((prev) =>
-            prev.map((m) => (m.id === assistantId ? { ...m, content: partial, citations, model } : m)),
-          );
+          if (controller.signal.aborted) return;
+          setMessages(prev => prev.map(m => (m.id === assistantId ? { ...m, content: partial, citations, model } : m)));
         },
       });
 
       if (controller.signal.aborted || !res.ok || !res.output) {
         setMessages(messages);
-        setRetryQuestion(controller.signal.aborted ? '' : q);
+        setRetryQuestion(q);
         setErrorMsg(
           controller.signal.aborted ? 'Generation stopped.' : (res.error ?? 'The response was empty. Try again.'),
         );
@@ -377,9 +408,10 @@ export function CognitiveLensView() {
         id: assistantId,
         role: 'assistant',
         content: res.output,
-        citations: res.citations,
+        citations: res.citations?.map(c => ({...c, updatedAt: c.updatedAt ?? allowedByCloudId.get(c.id)?.updatedAt})),
         model: res.model,
       };
+      setEditing(false);
       setMessages([...previous, userMsg, answer]);
       setStreaming(false);
       if (!overridePrompt || prompt.trim() === q) setPrompt('');
@@ -389,7 +421,7 @@ export function CognitiveLensView() {
         id: threadId,
         title: threads.find((t) => t.id === threadId)?.title ?? previous[0]?.content ?? q,
         mode,
-        contextIds: selectedIds.map(toCloudUuid),
+        contextIds: scope === 'collection' ? answer.citations?.map(c => c.id) ?? [] : selectedIds.map(toCloudUuid),
         question: userMsg,
         answer,
       });
@@ -402,22 +434,6 @@ export function CognitiveLensView() {
       setStreaming(false);
     }
   };
-
-  async function handleSaveAsNote(msg: LensMessage, type: 'note' | 'task' = 'note') {
-    try {
-      const note = await createItem({
-        type,
-        title: `Lens ${currentModeDef.label}: ${msg.content.slice(0, 48).replace(/[#*\n]/g, '')}`,
-        content: `${msg.content}\n\n---\n*Generated via QUIVRA Cognitive Lens (${msg.model ?? 'Groq'})*`,
-        tags: ['cognitive-lens', mode],
-        status: 'active',
-      });
-      selectItem(note.id, { openInStudio: true });
-      pushToast({ tone: 'success', message: `Saved the answer as a ${type}.` });
-    } catch {
-      setErrorMsg('The answer could not be saved. Your conversation is still here.');
-    }
-  }
 
   async function organize(id: string, change: Parameters<typeof organizeConversation>[2]) {
     if (!workspaceId || busy || pendingSave) return;
@@ -450,13 +466,17 @@ export function CognitiveLensView() {
       setErrorMsg(null);
       setRetryQuestion('');
       setPrompt('');
-      clearContext();
+      setLocalOnly(false);
+      setLocalQuery('');
+      setEditing(false);
+      setPanel(undefined);
+      chooseScope(thread.context_item_ids.length ? 'selected' : 'chat');
       const selected = authorizedPool.filter((i) => thread.context_item_ids.includes(toCloudUuid(i.id)));
       const unavailable = thread.context_item_ids.filter((id) => !allowedByCloudId.has(id));
       setSelectedIds([...selected.map((i) => i.id), ...unavailable]);
       if (selected.length < thread.context_item_ids.length) {
         setErrorMsg('Some earlier sources are unavailable. Review the context before asking another question.');
-        setShowContextInspector(true);
+        showSources();
       }
     } catch {
       setErrorMsg('This conversation could not be opened.');
@@ -470,8 +490,11 @@ export function CognitiveLensView() {
     setSendingConsent(true);
     setErrorMsg(null);
     try {
-      await updatePreferences({ ai: { ...preferences.ai, enabled: true, consentGranted: true } });
+      const saved = await updatePreferences({ ai: { ...preferences.ai, enabled: true, consentGranted: true } });
+      if (!saved) throw new Error('Consent not saved');
       await syncNow();
+      setPanel(undefined);
+      setLocalOnly(false);
     } catch {
       setErrorMsg('Consent could not sync. Check your connection and try again.');
     } finally {
@@ -479,36 +502,18 @@ export function CognitiveLensView() {
     }
   }
 
-  return (
-    <div className="lens-studio">
-      <header className="lens-heading">
-        <h2>
-          <Sparkles aria-hidden size={20} /> Cognitive Lens — QUIVRA Intelligence
-        </h2>
-        <div className="lens-controls">
-          <button
-            type="button"
-            className="btn btn-sm"
-            aria-expanded={showContextInspector}
-            onClick={toggleSources}
-          >
-            <Layers size={15} /> Inspect Scope ({selectedIds.length || 'Auto'})
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost"
-            disabled={busy}
-            onClick={() => startConversation()}
-          >
-            <Plus size={15} /> New conversation
-          </button>
-        </div>
-      </header>
 
-      <div className="lens-layout">
-        {authUser && workspaceId && (
-          <details className="lens-history" open={window.innerWidth >= 1150}>
-            <summary>Recent conversations ({threads.filter((t) => !t.archived).length})</summary>
+  const sourceLabel = scope==='chat' ? 'Chat only' : scope === 'workspace' ? 'Workspace' : scope === 'collection' ?
+    collections.find(c => c.id === scopeCollectionId)?.name || tTerm('collection') :
+    selectedIds.length + (selectedIds.length === 1 ? ' source' : ' sources');
+  const sources = <LensSources
+    scope={scope} choose={chooseScope} collection={scopeCollectionId}
+    setCollection={id => {setScopeCollectionId(id);setLocalQuery('');}}
+    pool={authorizedPool} selected={selectedIds} clear={() => chooseScope('selected')}
+    toggle={handleToggleItem} limit={contextLimit} busy={busy} preview={preview} inspect={inspectSource} local={local} />;
+  const history = (
+    <aside className="lens-history" aria-label="Recent conversations">
+      <h3>{archiveView ? 'Archive' : 'History'}</h3>
             <input
               className="input"
               type="search"
@@ -570,413 +575,221 @@ export function CognitiveLensView() {
                 </div>
               ))}
             </nav>
-          </details>
-        )}
 
-        {showContextInspector && (
-          <aside className="lens-sources" aria-label="Knowledge context">
-            <div className="lens-controls">
-              <h3>Knowledge context</h3>
-              <button className="icon-btn" aria-label="Close knowledge context" onClick={toggleSources}>
-                <X size={15} />
-              </button>
+    </aside>
+  );
+
+  const useAI = () => {
+    if (needsAuth || needsConsent) setPanel('auth');
+    else {
+      setLocalOnly(false);
+      setLocalQuery('');
+    }
+  };
+  const hint = local ? 'Search on this device. Only matching passages appear. No AI request is sent.' :
+    scope==='chat' ? 'Ask a question without searching your notes.' : currentModeDef.description;
+  const emptyScreen = local ? !localQuery : !messages.length;
+  const canRunAI = !needsAuth && !needsConsent && online;
+  const chooseSuggestion = (text: string, nextMode?: LensMode) => {
+    if (nextMode) setMode(nextMode);
+    setRetryQuestion('');
+    setPrompt(text);
+    composer.current?.focus();
+  };
+  const closePanel = () => setPanel(undefined);
+
+  return (
+    <section className="lens-studio" aria-label="Cognitive Lens" style={{'--lens-keyboard':keyboardOffset+'px'} as React.CSSProperties}>
+      <header className="lens-heading">
+        <div className="lens-row">
+          <span className="lens-small lens-status">{!online ? 'Offline · Local search' : local ? 'Local search' : 'Groq · ' + currentModeDef.label}</span>
+          <div className="lens-actions">
+            {!needsAuth && <>
+              <button aria-expanded={wide ? historyOpen : panel === 'history'} className="lens-pill"
+                onClick={() => wide ? setHistoryOpen(!historyOpen) : setPanel('history')}><History size={15}/> History</button>
+              <button aria-label="New conversation" disabled={busy} className="lens-pill"
+                onClick={() => {startConversation(); setLocalOnly(false);}}><Plus size={15}/> New</button>
+            </>}
+            {local && online && <button className="lens-pill" disabled={busy} onClick={useAI}>
+              <Sparkles size={15}/> {needsAuth ? 'Sign in for AI' : needsConsent ? 'Enable AI' : 'Back to AI'}
+            </button>}
+            {!local && <button className="lens-pill" disabled={busy} onClick={()=>{if(scope==='chat') chooseScope('selected'); setLocalOnly(true)}}><Search size={15}/> Local search</button>}
+          </div>
+        </div>
+        <h2>Cognitive Lens<span>.</span></h2>
+        <p>{hint}</p>
+      </header>
+
+      <div className={'lens-layout' + (wide && historyOpen && !needsAuth ? ' with-history' : '')}>
+        {wide && historyOpen && !needsAuth && history}
+        <div className="lens-center">
+          {emptyScreen ? (
+            <div className="lens-welcome">
+              <img src="/assets/art/bloom-portrait.webp" alt="" width="122" height="122"/>
+              <h3>What would you <br/>like to <em>explore?</em></h3>
+              <div className="lens-actions">
+                {!local && invalidContext ? <>
+                  <button className="lens-pill" onClick={showSources}>Choose sources <Layers size={15}/></button>
+                  <button className="lens-pill" onClick={()=>{chooseScope('chat');setMode('ask');}}>Chat without notes</button>
+                </> : scope==='chat' && !local ? <button className="lens-pill" onClick={showSources}>Choose sources <Layers size={15}/></button> :
+                local ? suggestedTerms.length ? suggestedTerms.map(term =>
+                  <button key={term} className="lens-pill" disabled={busy} onClick={()=>chooseSuggestion(term)}>
+                    <span>{term}</span> <ArrowUpRight size={15}/>
+                  </button>) : invalidContext ?
+                  <button className="lens-pill" onClick={showSources}>Choose sources <Layers size={15}/></button> :
+                  <button className="lens-pill" onClick={()=>setDestination('capture')}>Capture a {tTerm('note').toLocaleLowerCase()} <ArrowUpRight size={15}/></button> :
+                  LENS_MODES.filter(m => m.id === mode || (m.id === 'connect' && sourcePool.length > 1) ||
+                    m.id === 'create' || (m.id === 'learn' && sourcePool.length)).slice(0,3).map(m =>
+                      <button className="lens-pill" disabled={busy} key={m.id}
+                        onClick={() => chooseSuggestion(m.starter, m.id)}>
+                        {m.id === 'ask' ? 'Key themes' : m.id === 'create' ? 'Draft a brief' :
+                          m.id === 'connect' ? 'Connect ideas' : m.id === 'learn' ? 'Review cards' : m.label} <ArrowUpRight size={15}/>
+                      </button>)}
+              </div>
             </div>
-            <small>
-              {authorizedPool.length} available · {restrictedCount} restricted or excluded
-            </small>
-            <select
-              className="select"
-              value={scopeCollectionId}
-              disabled={busy}
-              onChange={(e) => {
-                setScopeCollectionId(e.target.value);
-                setSelectedIds([]);
-                setSourceQuery('');
-              }}
-              aria-label="Filter AI scope by collection"
-            >
-              <option value="">All Authorized Collections</option>
-              {collections
-                .filter((c) => !c.aiExcluded)
-                .map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-            </select>
-            <input
-              ref={sourceSearch}
-              className="input"
-              type="search"
-              aria-label="Find a source"
-              value={sourceQuery}
-              onChange={(e) => setSourceQuery(e.target.value)}
-              placeholder="Find a source"
-            />
-            <div className="lens-source-list">
-              {filteredSources.slice(0, 100).map((item) => {
-                const selected = selectedIds.includes(item.id);
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="btn btn-ghost"
-                    aria-pressed={selected}
-                    disabled={busy || (!selected && selectedIds.length >= contextLimit)}
-                    onClick={() => handleToggleItem(item.id)}
-                  >
-                    {selected ? <Check size={14} /> : <Plus size={14} />} {item.title}
+          ) : local ? (
+            <section className="lens-turns" aria-label="Local search results" tabIndex={0}>
+              <p className="lens-user">{localQuery}</p>
+              <h3 className="lens-small">Matching passages</h3>
+              {!matches.length && <p role="status">No matches in this scope. Try another phrase or choose more sources.</p>}
+              {matches.map((match,index) => (
+                <article className="lens-passage" key={match.id}>
+                  <button className="lens-link" onClick={()=>inspectSource({id:match.id, citation:true})}>
+                    [{index+1}] {match.title} <ArrowUpRight size={16}/>
                   </button>
+                  <p>{match.passage}</p>
+                </article>
+              ))}
+              {matches.length === 24 && <small>Showing the first 24 matches.</small>}
+              <button className="lens-link" onClick={() => {setLocalQuery(''); composer.current?.focus();}}>Clear search</button>
+            </section>
+          ) : (
+            <div className="lens-turns" ref={transcript} role="region" aria-label="Conversation messages" tabIndex={0}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                followStream.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+                setJump(!followStream.current);
+              }}>
+              {messages.map((msg, index) => {
+                const last = index === messages.length - 1;
+                const question = messages[index - 1];
+                const firstId = msg.citations?.[0]?.id;
+                const original = firstId && allowedByCloudId.get(firstId);
+                if (msg.role === 'user') return <article key={msg.id} className="lens-user">
+                  <p>{msg.content}</p>
+                  {index === messages.length - 2 && !busy && !pendingSave &&
+                    <button className="lens-link" onClick={() => {setEditing(true);chooseSuggestion(msg.content);}}>Edit &amp; resend</button>}
+                </article>;
+                return (
+                  <article key={msg.id} className="lens-assistant">
+                    <div className="lens-byline">
+                      <span className="lens-small">{preferences.ai.assistantName || 'Cognitive Lens'}</span>
+                      {msg.model && <small>{msg.model}</small>}
+                    </div>
+                    <LensAnswer message={msg} streaming={streaming && last} />
+                    {msg.citations?.length ? <div className="lens-citations" aria-label="Authorized sources">
+                      {msg.citations.map((cit,i) => {
+                        const source = allowedByCloudId.get(cit.id);
+                        return <button className="lens-link" key={cit.id} disabled={!source}
+                          onClick={() => source && inspectSource({id:source.id,updatedAt:cit.updatedAt,citation:true})}>
+                          [{i+1}] {source?.title ?? 'Source unavailable'} {source && <ArrowUpRight size={15}/>}
+                        </button>;
+                      })}
+                    </div> : null}
+                    {!(last && streaming) && <div className="lens-actions lens-tools">
+                      <LensActions answer={msg} question={question?.content} sourceId={original ? original.id : undefined} disabled={busy} />
+                      {question?.role === 'user' && <>
+                        {last && <button disabled={!canSend} onClick={() => void handleSend(question.content,true)}><RefreshCw size={14}/> Regenerate</button>}
+                        <button disabled={busy} onClick={() => startConversation(question.content)}>Branch question</button>
+                      </>}
+                    </div>}
+                  </article>
                 );
               })}
-              {!filteredSources.length && <small>No matching sources.</small>}
-              {filteredSources.length > 100 && <small>Search to narrow the first 100 results.</small>}
-            </div>
-            <small>
-              {selectedIds.length} of {contextLimit} selected. Without a selection, Lens searches permitted notes
-              for each question.
-            </small>
-          </aside>
-        )}
-
-        <section className="lens-conversation" aria-label="Conversation">
-          <div className="lens-modes" role="group" aria-label="Intelligence mode">
-            {LENS_MODES.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                disabled={busy}
-                aria-pressed={mode === m.id}
-                className={`pill pill-btn${mode === m.id ? ' active' : ''}`}
-                onClick={() => setMode(m.id)}
-                title={m.description}
-              >
-                {m.id === 'ask' && <HelpCircle size={13} />}
-                {m.id === 'research' && <BookOpen size={13} />}
-                {m.id === 'connect' && <GitCompare size={13} />}
-                {m.id === 'create' && <Sparkles size={13} />}
-                {m.id === 'learn' && <Lightbulb size={13} />}
-                {m.id === 'organize' && <Layers size={13} />}
-                {m.id === 'reflect' && <Compass size={13} />}
-                {m.label}
-              </button>
-            ))}
-          </div>
-
-          {needsAuth && (
-            <div className="lens-notice">
-              <p>Sign in to use Groq and keep your conversations in your private workspace.</p>
-              <div className="lens-controls">
-                <GoogleSignInButton label="Continue with Google" returnTo="lens" onError={setErrorMsg} />
-                <button type="button" className="btn btn-sm" onClick={() => setDestination('account')}>
-                  Email Sign-In
-                </button>
-              </div>
             </div>
           )}
 
-          {!needsAuth && needsConsent && (
-            <div className="lens-notice">
-              <p>
-                <ShieldCheck size={16} /> Groq receives your prompt, recent conversation and relevant permitted
-                notes. AI-restricted notes and excluded collections stay out of retrieval. You can withdraw
-                consent in Settings.
-              </p>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={busy}
-                onClick={() => void grantConsent()}
-              >
-                Approve &amp; Enable
-              </button>
-            </div>
-          )}
-
-          <div className="atlas-card lens-transcript">
-            <div className="lens-mode-description">
-              <p>{currentModeDef.description}</p>
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                disabled={!canSend}
-                onClick={() => void handleSend(currentModeDef.starter)}
-              >
-                Run Mode Starter
-              </button>
-            </div>
-
-            {messages.length === 0 ? (
-              <div className="lens-welcome">
-                <Sparkles aria-hidden size={32} />
-                <h3>What would you like to understand?</h3>
-                <div className="lens-starters">
-                  {LENS_MODES.filter((m) => ['connect', 'learn', 'create'].includes(m.id)).map((m) => (
-                    <button
-                      className="btn btn-sm"
-                      key={m.id}
-                      disabled={busy}
-                      onClick={() => {
-                        setMode(m.id);
-                        setPrompt(m.starter);
-                        composer.current?.focus();
-                      }}
-                    >
-                      {m.id === 'connect'
-                        ? 'Connect ideas'
-                        : m.id === 'learn'
-                          ? 'Make study cards'
-                          : 'Draft a brief'}{' '}
-                      ↗
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <div
-                className="lens-turns"
-                ref={transcript}
-                role="region"
-                aria-label="Conversation messages"
-                tabIndex={0}
-                onScroll={(e) => {
-                  const node = e.currentTarget;
-                  followStream.current = node.scrollHeight - node.scrollTop - node.clientHeight < 64;
-                }}
-              >
-                {messages.map((msg, index) => {
-                  const question = messages[index - 1];
-                  return (
-                    <article key={msg.id} className={'lens-message lens-' + msg.role}>
-                      <div className="lens-byline">
-                        {msg.role === 'user' ? 'You' : preferences.ai.assistantName || 'QUIVRA Intelligence'}
-                        {msg.role === 'assistant' && msg.model && <small>{msg.model}</small>}
-                      </div>
-                      {msg.role === 'assistant' ? (
-                        <LensAnswer message={msg} streaming={streaming && index === messages.length - 1} />
-                      ) : (
-                        <p>{msg.content}</p>
-                      )}
-                      {msg.citations && msg.citations.length > 0 && (
-                        <div className="lens-controls lens-citations" aria-label="Verified sources">
-                          <small>Verified Sources</small>
-                          {msg.citations.map((cit) => {
-                            const source = allowedByCloudId.get(cit.id);
-                            return (
-                              <button
-                                key={cit.id}
-                                type="button"
-                                className="pill pill-btn"
-                                disabled={!source}
-                                onClick={() => source && selectItem(source.id, { openInStudio: true })}
-                              >
-                                {source?.title ?? 'Unavailable source'}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                      {msg.role === 'user' && !busy && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-ghost"
-                          onClick={() => {
-                            setPrompt(msg.content);
-                            composer.current?.focus();
-                          }}
-                        >
-                          Edit and resend
-                        </button>
-                      )}
-                      {msg.role === 'assistant' && msg.content && !streaming && (
-                        <div className="lens-controls lens-actions">
-                          <button
-                            className="btn btn-sm btn-ghost"
-                            onClick={() =>
-                              void safeCopyToClipboard(msg.content).then((result) =>
-                                pushToast({
-                                  tone: result.ok ? 'info' : 'error',
-                                  message: result.ok ? 'Copied AI response.' : 'Clipboard access unavailable.',
-                                }),
-                              )
-                            }
-                          >
-                            <Copy size={13} /> Copy
-                          </button>
-                          {msg.id === messages.at(-1)?.id && question?.role === 'user' && (
-                            <button
-                              className="btn btn-sm btn-ghost"
-                              disabled={!canSend}
-                              onClick={() => void handleSend(question.content, true)}
-                            >
-                              Regenerate
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost"
-                            onClick={() => void handleSaveAsNote(msg)}
-                          >
-                            <FilePlus2 size={13} /> Save Note
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost"
-                            onClick={() => void handleSaveAsNote(msg, 'task')}
-                          >
-                            Save task
-                          </button>
-                          {question?.role === 'user' && (
-                            <>
-                              <button
-                                className="btn btn-sm btn-ghost"
-                                onClick={() =>
-                                  void createFlashcard({
-                                    front: question.content,
-                                    back: msg.content,
-                                    deck: 'Cognitive Lens',
-                                  })
-                                    .then(() => pushToast({ tone: 'success', message: 'Saved to Recall.' }))
-                                    .catch(() => setErrorMsg('Flashcard could not be saved.'))
-                                }
-                              >
-                                Make flashcard
-                              </button>
-                              <button
-                                className="btn btn-sm btn-ghost"
-                                disabled={busy}
-                                onClick={() => startConversation(question.content)}
-                              >
-                                Branch question
-                              </button>
-                            </>
-                          )}
-                          <button
-                            className="btn btn-sm btn-ghost"
-                            onClick={() => shareSnapshot('Cognitive Lens response', msg.content)}
-                          >
-                            Share via Relay
-                          </button>
-                        </div>
-                      )}
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-
-            {errorMsg && (
-              <div role="alert" className="lens-alert">
-                <AlertCircle size={15} /> {errorMsg}
-                {retryQuestion && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={!canSend}
-                    onClick={() => void handleSend(retryQuestion, retryRegeneration.current)}
-                  >
-                    <RefreshCw size={12} /> Retry
-                  </button>
-                )}
-              </div>
-            )}
-            {pendingSave && (
-              <div role="alert" className="lens-alert">
-                This answer has not synced to history.
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={busy}
-                  onClick={() => void persistTurn(pendingSave)}
-                >
-                  Retry save
-                </button>
-              </div>
-            )}
+          <div className="lens-bottom">
+            {jump && !local && !!messages.length &&
+              <button className="lens-pill lens-jump" onClick={() => {
+                followStream.current = true;
+                if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
+                setJump(false);
+              }}><ArrowDown size={15}/> Jump to latest</button>}
+            {errorMsg && <div role="alert" className="lens-alert">
+              <AlertCircle size={16}/> <span>{errorMsg}</span>
+              {!local && retryQuestion && <button className="lens-link" disabled={!canSend}
+                onClick={()=>void handleSend(retryQuestion,retryRegeneration.current)}>Retry</button>}
+              <button aria-label="Dismiss message" className="lens-icon" onClick={()=>setErrorMsg(null)}><X size={16}/></button>
+            </div>}
+            {pendingSave && <div role="alert" className="lens-alert">
+              This answer has not synced to history.
+              <button className="lens-link" disabled={busy} onClick={() => void persistTurn(pendingSave)}>Retry save</button>
+            </div>}
             {sendingConsent && <small role="status">Syncing your consent…</small>}
             {saving && <small role="status">Saving conversation…</small>}
-            {missingSource && (
-              <small role="alert">
-                One or more selected sources are unavailable. Clear the context to continue.
-              </small>
-            )}
-            {selectedIds.length > contextLimit && (
-              <small role="alert">Select up to {contextLimit} sources.</small>
-            )}
-            {(selectedIds.length > 0 || scopeCollectionId) && (
-              <div className="lens-controls lens-attached" aria-label="Attached knowledge">
-                {activeCollection && <small>{activeCollection.name}</small>}
-                {attachedItems.map((item) => (
-                  <button
-                    key={item.id}
-                    className="pill pill-btn"
-                    disabled={busy}
-                    aria-label={'Remove ' + item.title}
-                    onClick={() => handleToggleItem(item.id)}
-                  >
-                    {item.title} <X size={12} />
-                  </button>
-                ))}
-                <button className="btn btn-sm btn-ghost" disabled={busy} onClick={clearContext}>
-                  Clear context
-                </button>
-              </div>
-            )}
-            <form
-              className="lens-composer"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleSend();
+            {invalidContext && <p className="lens-alert" role="status">
+              {missingSource ? 'Source unavailable. Review your selection.' :
+                selectedIds.length > contextLimit ? 'Select up to ' + contextLimit + ' sources.' :
+                'Choose sources or switch to workspace search.'}
+              <button className="lens-link" onClick={showSources}>Review</button>
+            </p>}
+            {editing && !local && <p className="lens-alert">
+              A successful resend replaces the previous turn.
+              <button className="lens-link" onClick={() => {setEditing(false);setPrompt('');setRetryQuestion('');}}>Cancel</button>
+            </p>}
+            <form className="lens-composer" onSubmit={e => { e.preventDefault(); void handleSend(undefined,!local && editing); }}>
+              <textarea rows={2} ref={composer} onKeyDown={e => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault(); e.currentTarget.form?.requestSubmit();
+                }
               }}
-            >
-              <textarea
-                rows={2}
-                className="input"
-                ref={composer}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    e.currentTarget.form?.requestSubmit();
-                  }
-                }}
-                placeholder={`Ask QUIVRA (${currentModeDef.label} mode)…`}
-                value={prompt}
-                onChange={(e) => {
-                  setPrompt(e.target.value);
-                  setRetryQuestion('');
-                }}
-                aria-label="Cognitive Lens prompt"
-                disabled={streaming || loadingHistory}
-                aria-invalid={prompt.trim().length > promptLimit}
-              />
-              <div className="lens-controls">
-                <button
-                  className="btn btn-sm btn-ghost"
-                  type="button"
-                  aria-expanded={showContextInspector}
-                  onClick={toggleSources}
-                >
-                  <Layers size={14} /> Sources
-                </button>
-                {prompt.length > 7000 && <small>{prompt.trim().length.toLocaleString()} / 8,000</small>}
-                {streaming ? (
-                  <button type="button" className="btn btn-danger" onClick={() => abortRef.current?.abort()}>
-                    <Square size={14} /> Stop
-                  </button>
-                ) : (
-                  <button
-                    type="submit"
-                    className="btn btn-primary"
-                    disabled={!canSend || !prompt.trim() || prompt.trim().length > promptLimit}
-                  >
-                    <Send size={14} /> Send
-                  </button>
-                )}
+                placeholder={local ? (scope === 'selected' ? 'Search your selected notes…' : 'Search these sources…') :
+                  currentModeDef.label + ' with ' + (preferences.ai.assistantName || 'Cognitive Lens') + '…'}
+                value={prompt} onChange={e => {setPrompt(e.target.value);setRetryQuestion('');}}
+                aria-label={local ? 'Search local notes' : 'Cognitive Lens prompt'}
+                readOnly={streaming || loadingHistory} aria-invalid={prompt.trim().length > promptLimit} />
+              <div className="lens-bottom-row">
+                <button className="lens-link" aria-label={'Sources · '+sourceLabel} title={'Review sources · ' + sourceLabel}
+                  type="button" onClick={showSources}><Layers size={16}/><span>{sourceLabel}</span></button>
+                {canRunAI && !local && scope!=='chat' && <select aria-label="Intelligence mode" className="lens-mode" value={mode} disabled={busy}
+                  onChange={e=>{setMode(e.target.value as LensMode);setRetryQuestion('');}}>
+                  {LENS_MODES.map(m => <option value={m.id} key={m.id}>{m.label}</option>)}
+                </select>}
+                <div className="lens-send">
+                  {streaming ?
+                    <button type="button" aria-label="Stop" title="Stop" onClick={()=>abortRef.current?.abort()}><Square size={16}/></button> :
+                    <button type="submit" aria-label={local ? 'Search local notes' : editing ? 'Resend' : 'Send'}
+                      title={local ? 'Search local notes' : editing ? 'Resend' : 'Send'}
+                      disabled={!canSend || !prompt.trim() || prompt.trim().length > promptLimit}>
+                      {local ? <Search size={18}/> : <Send size={18}/>}
+                    </button>}
+                </div>
               </div>
+              {prompt.length > 7000 && <small role="status">{prompt.trim().length.toLocaleString()} / 8,000</small>}
             </form>
           </div>
-        </section>
+        </div>
+        {wide && sources}
       </div>
-    </div>
+
+      {!wide && panel === 'sources' && <LensSheet side="right" label="Sources" close={closePanel}>{sources}</LensSheet>}
+      {!wide && panel === 'history' && <LensSheet side="left" label="History" close={closePanel}>{history}</LensSheet>}
+      {panel === 'auth' && <LensSheet label="Enable AI" close={closePanel}>
+        <div className="lens-write">
+          <h3>{needsAuth ? 'Sign in for AI' : 'Use Cognitive Lens'}</h3>
+          {needsAuth ? <>
+            <p>Sign in for Groq answers and private conversations. You can keep searching this device without signing in.</p>
+            <GoogleSignInButton returnTo="lens" onError={setErrorMsg}/>
+            <button className="lens-pill" onClick={() => setDestination('account')}>Sign in with email</button>
+          </> : <>
+            <p>Groq receives your question, recent conversation and relevant synced excerpts from the scope you choose.
+              Your questions and answers are saved in your private cloud history. You can withdraw consent in Settings.</p>
+            <button className="lens-filled" disabled={busy} onClick={()=>void grantConsent()}>Approve &amp; Enable</button>
+          </>}
+          {errorMsg && <p role="alert">{errorMsg}</p>}
+        </div>
+      </LensSheet>}
+    </section>
   );
 }

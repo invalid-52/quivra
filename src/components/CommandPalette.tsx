@@ -1,21 +1,24 @@
-import {shareSnapshot} from '../features/relay/relay';
+import { shareSnapshot } from '../features/relay/relay';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark, Command, CornerDownLeft, Search, Sparkles, X } from 'lucide-react';
 import { useWorkspace } from '../app/WorkspaceContext';
 import { searchKnowledgeItems } from '../features/search/searchEngine';
 import type { DestinationId } from '../types/quivra';
-import { resolveTypeMeta } from '../utils/defaults';
+import { DEFAULT_PREFERENCES, resolveTypeMeta } from '../utils/defaults';
+import { destinationLabels } from '../utils/personalLanguage';
 
 interface QuickCommand {
   id: string;
   label: string;
   hint: string;
+  aliases?: string;
   run: () => void;
 }
 
 export function CommandPalette() {
   const {
     items,
+    authUser,
     collections,
     savedSearches,
     preferences,
@@ -31,6 +34,11 @@ export function CommandPalette() {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const activeRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    setQuery('');
+  }, [authUser?.id]);
 
   useEffect(() => {
     if (commandPaletteOpen) {
@@ -60,33 +68,60 @@ export function CommandPalette() {
       { id: 'account', label: 'Open Account & Cloud Auth' },
       { id: 'settings', label: 'Open Settings & Backups' },
     ];
-    const selected=items.find(item=>item.id===selectedItemId);
-    const shareCommand:QuickCommand[] = selected?[{id:"relay_share",label:"Share selected knowledge via Relay",hint:"Preview snapshot",run:()=>{setCommandPaletteOpen(false);shareSnapshot(selected.title,[selected.content,selected.url].filter(Boolean).join("\n"));}}]:[];
-    return dests.map((d) => ({
-      id: `cmd_${d.id}`,
-      label: d.label,
-      hint: 'Navigate',
+    const labels = destinationLabels(preferences.terminology);
+    const original = destinationLabels(DEFAULT_PREFERENCES.terminology);
+    const aliases: Partial<Record<DestinationId, string>> = {
+      identity: 'Personalize personal language appearance theme labels rename',
+      lens: preferences.terminology.assistant,
+      studio: `${preferences.terminology.note} ${preferences.terminology.notes} Note Notes`,
+      incubator: `${preferences.terminology.idea} ${preferences.terminology.ideas} Ideas`,
+      collections: preferences.terminology.collection,
+    };
+    const list: QuickCommand[] = dests.map(({ id, label }) => ({
+      id: `cmd_${id}`,
+      label: labels[id] === original[id] ? label : `Go to ${labels[id]}`,
+      hint: labels[id] === original[id] ? 'Navigate' : original[id],
+      aliases: [label, original[id], id, aliases[id]].join(' '),
       run: () => {
-        setDestination(d.id);
+        setDestination(id);
         setCommandPaletteOpen(false);
       },
-    })).concat([["create","Create Relay"],["retrieve","Retrieve Relay"],["manage","Manage my Relays"]].map(([id,label])=>({id:"relay_"+id,label,hint:"Relay",run:()=>location.assign("/relay?"+id)}))).concat(shareCommand);
-  }, [setCommandPaletteOpen, setDestination,items,selectedItemId]);
+    }));
+    for (const [id, label] of [['create', 'Create Relay'], ['retrieve', 'Retrieve Relay'], ['manage', 'Manage my Relays']]) {
+      list.push({id: 'relay_' + id, label, hint: 'Relay', run: () => location.assign('/relay?' + id)});
+    }
+    const selected = items.find(item => item.id === selectedItemId && item.status !== 'trashed' && !item.deletedAt);
+    if (selected) list.push({
+      id: 'relay_share', label: 'Share selected knowledge via Relay', hint: 'Preview snapshot',
+      run: () => {
+        setCommandPaletteOpen(false);
+        shareSnapshot(selected.title, [selected.content, selected.url].filter(Boolean).join('\n'));
+      },
+    });
+    return list;
+  }, [setCommandPaletteOpen, setDestination, items, selectedItemId, preferences.terminology]);
 
   const results = useMemo(() => {
+    if (!commandPaletteOpen) return [];
     if (!query.trim()) {
       return searchKnowledgeItems(items, collections, '', { limit: 8 });
     }
     return searchKnowledgeItems(items, collections, query, { limit: 15 });
-  }, [items, collections, query]);
+  }, [items, collections, query, commandPaletteOpen]);
 
   const matchingCommands = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return commands.slice(0, 5);
-    return commands.filter((c) => c.label.toLowerCase().includes(q)).slice(0, 5);
+    return commands.filter(c => [c.label, c.aliases].some(s => s?.toLowerCase().includes(q))).slice(0, 5);
   }, [commands, query]);
 
   const totalOptions = results.length + matchingCommands.length;
+
+  useEffect(() => {
+    if (!commandPaletteOpen) return;
+    if (activeIndex >= totalOptions) setActiveIndex(0);
+    activeRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [commandPaletteOpen, activeIndex, totalOptions]);
 
   const commitQueryHistory = (q: string) => {
     const clean = q.trim();
@@ -96,6 +131,7 @@ export function CommandPalette() {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === 'Tab') {
       const controls = e.currentTarget.querySelectorAll<HTMLElement>('input,button:not(:disabled)');
       const first = controls[0], last = controls[controls.length - 1];
@@ -104,6 +140,8 @@ export function CommandPalette() {
     }
     if (e.key === 'Escape') {
       setCommandPaletteOpen(false);
+    } else if (e.target !== inputRef.current) {
+      return;
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       setActiveIndex((prev) => (totalOptions > 0 ? (prev + 1) % totalOptions : 0));
@@ -153,10 +191,11 @@ export function CommandPalette() {
               setQuery(e.target.value);
               setActiveIndex(0);
             }}
-            placeholder="Search knowledge or type command… (try type:note tag:research is:pinned after:2026-01-01)"
+            placeholder="Search notes or commands…"
             aria-label="Command palette search"
             style={{
               flex: 1,
+              minWidth: 0,
               background: 'transparent',
               border: 'none',
               outline: 'none',
@@ -177,7 +216,7 @@ export function CommandPalette() {
           <button
             type="button"
             className="icon-btn"
-            style={{ width: 28, height: 28 }}
+            style={{ width: 44, height: 44 }}
             onClick={() => setCommandPaletteOpen(false)}
             aria-label="Close search palette"
           >
@@ -227,7 +266,7 @@ export function CommandPalette() {
         </div>
 
         {/* Results */}
-        <div style={{ maxHeight: '56vh', overflowY: 'auto', padding: 10 }}>
+        <div style={{ maxHeight: '56dvh', overflowY: 'auto', padding: 10, overflowWrap: 'anywhere' }}>
           {results.length > 0 && (
             <div style={{ marginBottom: 10 }}>
               <div className="section-heading" style={{ paddingLeft: 8 }}>
@@ -239,6 +278,7 @@ export function CommandPalette() {
                 return (
                   <button
                     key={hit.item.id}
+                    ref={active ? activeRef : undefined}
                     type="button"
                     onClick={() => {
                       commitQueryHistory(query);
@@ -261,8 +301,8 @@ export function CommandPalette() {
                   >
                     <div style={{ minWidth: 0, flex: 1 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-                        <span className="pill" style={{ color: meta.color, fontSize: '0.68rem' }}>
-                          {meta.label}
+                        <span className="pill" style={{ color: 'var(--cobalt)', fontSize: '0.74rem', maxWidth: '40%', whiteSpace: 'normal' }}>
+                          {hit.item.type === 'note' ? preferences.terminology.note : hit.item.type === 'idea' ? preferences.terminology.idea : meta.label}
                         </span>
                         <strong style={{ fontSize: '0.88rem', color: 'var(--text-primary)' }}>
                           {hit.item.title}
@@ -299,6 +339,7 @@ export function CommandPalette() {
                 return (
                   <button
                     key={cmd.id}
+                    ref={active ? activeRef : undefined}
                     type="button"
                     onClick={cmd.run}
                     style={{
@@ -314,7 +355,7 @@ export function CommandPalette() {
                       background: active ? 'var(--bg-elevated)' : 'transparent',
                     }}
                   >
-                    <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.86rem' }}>
+                    <span style={{ display: 'flex', alignItems: 'center', minWidth: 0, gap: 8, fontSize: '0.9rem' }}>
                       <Command size={14} color="var(--accent-secondary)" />
                       {cmd.label}
                     </span>

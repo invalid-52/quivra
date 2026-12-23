@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { Clipboard, FileUp, Plus, Sparkles, X } from 'lucide-react';
+import { PenLine, ArrowRight, Check, Clipboard, FileUp, Plus, Sparkles, X } from 'lucide-react';
 import type { AttachmentRecord, KnowledgeType } from '../../types/quivra';
 import { useWorkspace } from '../../app/WorkspaceContext';
 import { BUILTIN_TYPE_META, resolveTypeMeta } from '../../utils/defaults';
@@ -90,7 +90,10 @@ export function QuickCaptureBar({
     }
   };
 
+  const [saving,setSaving]=useState(false);
+  const [saved,setSaved]=useState(false);
   const handleSubmit = async (openInStudio = false) => {
+    if(saving)return;
     if (!content.trim() && stagedAttachments.length === 0 && !urlInput.trim()) return;
 
     let resolvedColId = collectionId || undefined;
@@ -104,6 +107,7 @@ export function QuickCaptureBar({
         ? `Attached ${stagedAttachments.map((a) => a.name).join(', ')}`
         : parsed.content;
 
+    setSaving(true);
     const created = await createItem({
       type: effectiveType,
       title: title.trim() || parsed.title,
@@ -115,7 +119,9 @@ export function QuickCaptureBar({
       reviewDate: parsed.dateHint,
       checklist: parsed.checklist,
       attachmentIds: stagedAttachments.map((a) => a.id),
-    });
+    }).catch(()=>null).finally(()=>setSaving(false));
+    if(!created)return;
+    setSaved(true);
 
     setTitle('');
     setContent('');
@@ -129,6 +135,17 @@ export function QuickCaptureBar({
       selectItem(created.id, { openInStudio: true });
     }
   };
+
+  if(compact)return <section className="paper-capture" aria-label="Universal Capture Composer" data-saved={saved}>
+    <PenLine size={20} aria-hidden="true"/>
+    <textarea aria-label="Capture content" value={content} readOnly={saving} rows={1}
+      placeholder="Catch a thought…"
+      onChange={e=>{setContent(e.target.value);setSaved(false)}}
+      onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void handleSubmit(false)}}}/>
+    <button type="button" className="btn btn-primary" disabled={saving||!content.trim()} onClick={()=>void handleSubmit(false)}>
+      {saved?<><Check size={16}/>Saved</>:<>{saving?'Saving…':'Save'}<ArrowRight size={16}/></>}
+    </button>
+  </section>;
 
   return (
     <section
@@ -224,7 +241,7 @@ export function QuickCaptureBar({
       <textarea
         className="textarea"
         rows={compact ? 3 : 5}
-        placeholder={`${effectiveMeta.placeholder} (Tip: /idea /task /snippet, #tag, @collection, !2026-12-15)`}
+        placeholder={`${effectiveMeta.placeholder} (Tip: /idea /task /snippet, #tag, @collection, !YYYY-MM-DD)`}
         value={content}
         onChange={(e) => setContent(e.target.value)}
         onKeyDown={(e) => {
@@ -360,7 +377,7 @@ export function QuickCaptureBar({
         <button
           type="button"
           className="btn btn-primary"
-          disabled={!content.trim() && stagedAttachments.length === 0 && !urlInput.trim()}
+          disabled={saving || (!content.trim() && stagedAttachments.length === 0 && !urlInput.trim())}
           onClick={() => void handleSubmit(false)}
         >
           <Plus size={15} />

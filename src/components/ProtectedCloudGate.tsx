@@ -70,7 +70,7 @@ export function ProtectedCloudGate({
         </div>
 
         <img
-          src="/assets/illustrations/backup-ready.svg"
+          className="paper-empty" src="/assets/art/ridge-960.webp"
           alt=""
           style={{ width: 210, maxWidth: '100%', justifySelf: 'center' }}
         />

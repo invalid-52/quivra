@@ -1,4 +1,5 @@
 import { authenticateRequest, serveWorkspaceFunction, jsonResponse, readBody, validSourceScope, verifyWorkspaceAccess } from '../_shared/security.ts';
+import { eligibleSource, sourceScope } from '../_shared/scope.ts';
 
 interface RetrievalRequest {
   workspaceId: string;
@@ -33,6 +34,8 @@ serveWorkspaceFunction(async (req: Request) => {
     return jsonResponse({ error: 'FORBIDDEN', message: 'Workspace access denied.' }, 403);
   }
 
+  const scope = sourceScope(payload.selectedItemIds);
+  if (scope === 'empty') return jsonResponse({ records: [], retrievalMethod: 'empty-selection' });
   const cleanQuery = String(payload.query ?? '').slice(0, 600).trim();
   const limit = payload.limit ?? 10;
 
@@ -52,8 +55,7 @@ serveWorkspaceFunction(async (req: Request) => {
     if (selectionError) return jsonResponse({error: 'RETRIEVAL_ERROR', message: 'Could not verify the selected notes.'}, 503);
     if (selRows) {
       for (const row of selRows) {
-        const colExcluded = Boolean((row as { collections?: { ai_excluded?: boolean } }).collections?.ai_excluded);
-        if ((payload.collectionId && row.collection_id !== payload.collectionId) || row.ai_restricted || colExcluded) continue;
+        if (!eligibleSource(row, payload.collectionId)) continue;
         selectedRecords.push({
           id: row.id,
           title: row.title,
@@ -70,7 +72,7 @@ serveWorkspaceFunction(async (req: Request) => {
   }
 
   // 2. PostgreSQL Full-Text Retrieval via RLS-enforced RPC
-  const { data: ftsRows, error: ftsError } = payload.selectedItemIds?.length ? {data: [], error: null} : await supabase.rpc('search_quivra_knowledge', {
+  const { data: ftsRows, error: ftsError } = scope !== 'search' ? {data: [], error: null} : await supabase.rpc('search_quivra_knowledge', {
     target_workspace_id: payload.workspaceId,
     search_query: cleanQuery,
     max_results: limit,
