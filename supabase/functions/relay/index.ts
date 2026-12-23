@@ -1,7 +1,9 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 import {
   authenticateRequest,
+  isUuid,
   jsonResponse,
+  readBody,
   serveWorkspaceFunction,
 } from '../_shared/security.ts';
 
@@ -28,31 +30,11 @@ const actions = new Set([
 ]);
 const maxBody = 420_000; // JSON escaping can expand a byte to six ASCII characters.
 
-async function readBody(req: Request) {
-  const reader = req.body?.getReader();
-  if (!reader) throw Error();
-  const buffer = new Uint8Array(maxBody);
-  let size = 0;
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    if (size + value.length > maxBody) {
-      await reader.cancel();
-      throw new RangeError();
-    }
-    buffer.set(value, size);
-    size += value.length;
-  }
-  return JSON.parse(
-    new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, size)),
-  );
-}
-
 serveWorkspaceFunction(async (req) => {
   if (req.method !== 'POST') return jsonResponse({ message: 'Use POST.' }, 405);
   let input;
   try {
-    input = await readBody(req);
+    input = await readBody(req, maxBody);
   } catch (e) {
     return jsonResponse(
       { message: 'Invalid or oversized request.' },
@@ -84,6 +66,7 @@ serveWorkspaceFunction(async (req) => {
     if (
       typeof title !== 'string' ||
       !title.trim() ||
+      title.includes('\0') ||
       title.length > 120 ||
       ![5, 15, 60, 1440, 10080].includes(minutes) ||
       (maximum != null &&
@@ -106,6 +89,7 @@ serveWorkspaceFunction(async (req) => {
         !item.content.trim() ||
         item.content.includes('\0') ||
         typeof (item.language ?? '') !== 'string' ||
+        item.language?.includes('\0') ||
         (item.language ?? '').length > 30
       )
         return jsonResponse({ message: 'Invalid clipboard entry.' }, 400);
@@ -125,16 +109,12 @@ serveWorkspaceFunction(async (req) => {
       password,
       items: clean,
     };
-  } else if (op === 'retrieve')
-    payload = {
-      code: typeof input.code === 'string' ? input.code.slice(0, 100) : '',
-      password,
-    };
-  else if (op !== 'list') {
-    if (
-      typeof input.id !== 'string' ||
-      !/^\w{8}-(\w{4}-){3}\w{12}$/.test(input.id)
-    )
+  } else if (op === 'retrieve') {
+    if (typeof input.code !== 'string' || input.code.length > 100 || input.code.includes('\0'))
+      return jsonResponse({ message: 'Invalid Relay code.' }, 400);
+    payload = { code: input.code, password };
+  } else if (op !== 'list') {
+    if (!isUuid(input.id))
       return jsonResponse({ message: 'Invalid Relay identifier.' }, 400);
     payload = { id: input.id };
   }

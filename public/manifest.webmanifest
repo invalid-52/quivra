@@ -2,7 +2,7 @@
   "name": "QUIVRA — The Cognitive Atlas",
   "short_name": "QUIVRA",
   "description": "Capture everything. Connect anything. Rediscover what matters. Personal Knowledge Intelligence Platform by RHLIVERSE.",
-  "start_url": "/",
+  "start_url": "/today",
   "display": "standalone",
   "background_color": "#0C1119",
   "theme_color": "#0C1119",

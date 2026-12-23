@@ -468,7 +468,7 @@ export function TodayView() {
           <time>{new Intl.DateTimeFormat(undefined, {weekday: 'long', month: 'long', day: 'numeric'}).format(new Date())}</time>
           <h2>{preferences.workspaceName}</h2>
           <p>{preferences.welcomeMessage}</p>
-          <button className="btn" type="button" onClick={() => setDestination('lens')}>Open AI studio</button>
+          <button className="btn" type="button" onClick={() => setDestination('lens')}>Open Cognitive Lens</button>
         </div>
         <picture>
           <source media="(max-width: 640px)" srcSet="/assets/artwork/atlas-mobile.webp" />

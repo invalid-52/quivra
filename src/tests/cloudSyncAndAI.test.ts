@@ -54,6 +54,42 @@ describe('Account Isolation, Sync Queue, AI Privacy & Guardrails', () => {
     expect(guestSnap.items.length).toBe(0);
   });
 
+  it('rolls back a local note write when the durable sync queue cannot store the edit', async () => {
+    const scope = 'queue-failure';
+    const item: KnowledgeItem = {
+      id: crypto.randomUUID(), title: 'Offline', type: 'note', content: 'Saved', tags: [],
+      status: 'active', priority: 'medium', pinned: false, attachmentIds: [],
+      createdAt: 1, updatedAt: 1, accessedAt: 1,
+    };
+    await putItem(item, {scope, skipQueue: true});
+    const failedWrite = vi.spyOn(dexieDb.syncQueue, 'put').mockRejectedValueOnce(new Error('Out of space'));
+    try {
+      await expect(putItem({...item, content: 'Pending'}, {scope})).rejects.toThrow('Out of space');
+      expect((await loadWorkspaceSnapshot(scope)).items[0].content).toBe('Saved');
+      expect(await getSyncQueue(scope)).toHaveLength(0);
+    } finally {
+      failedWrite.mockRestore();
+    }
+  });
+
+  it('keeps a newer offline edit separate while the previous mutation is in flight', async () => {
+    const scope = 'offline-edit';
+    const note: KnowledgeItem = {
+      id: crypto.randomUUID(), title: 'Note', type: 'note', content: 'First', tags: [],
+      status: 'active', priority: 'medium', pinned: false, attachmentIds: [],
+      createdAt: 1, updatedAt: 1, accessedAt: 1,
+    };
+    await putItem(note, {scope});
+    const [first] = await getSyncQueue(scope);
+    await dexieDb.syncQueue.update(first.id, {status: 'syncing'});
+    await putItem({...note, content: 'Second'}, {scope});
+    await putItem({...note, content: 'Third'}, {scope});
+    await dexieDb.syncQueue.delete(first.id);
+    const remaining = await getSyncQueue(scope);
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]).toMatchObject({status: 'pending', payload: {content: 'Third'}});
+  });
+
   it('enforces aiRestricted notes and aiExcluded collections in local AI retrieval', () => {
     const now = Date.now();
     const cols: Collection[] = [

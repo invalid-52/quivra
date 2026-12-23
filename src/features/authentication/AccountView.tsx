@@ -13,6 +13,7 @@ import { useWorkspace } from '../../app/WorkspaceContext';
 import { buildBackupBundle } from '../../storage/backup';
 import { createVaultSignedUrl, uploadAttachmentToVault } from '../../services/vaultService';
 import { GoogleSignInButton } from '../../components/GoogleSignInButton';
+import { requireSupabase } from '../../lib/supabase';
 
 export function AccountView() {
   const {
@@ -53,6 +54,26 @@ export function AccountView() {
   const [editBio, setEditBio] = useState(profile.bio);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [recovering, setRecovering] = useState(() => new URLSearchParams(location.search).has('recovery'));
+  const [newPassword, setNewPassword] = useState('');
+
+  async function finishRecovery(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const {error} = await requireSupabase().auth.updateUser({password:newPassword});
+      if (error) {
+        pushToast({tone:'error', message:error.message});
+        return;
+      }
+      setNewPassword('');
+      setRecovering(false);
+      history.replaceState({}, '', '/account');
+      pushToast({tone:'success',message:'Your password has been updated.'});
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     setEditName(profile.displayName);
@@ -222,7 +243,7 @@ export function AccountView() {
               )}
 
               {statusMsg && (
-                <p style={{ fontSize: '0.82rem', color: 'var(--accent-amber)' }}>{statusMsg}</p>
+                <p role="status" style={{ fontSize: '0.82rem', color: 'var(--accent-amber)' }}>{statusMsg}</p>
               )}
 
               <button type="submit" className="btn btn-primary" disabled={busy}>
@@ -238,12 +259,12 @@ export function AccountView() {
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10, borderTop: '1px solid var(--border-subtle)', paddingTop: 12 }}>
               <GoogleSignInButton
-                label="Continue with Google (PKCE)"
+                label="Continue with Google"
                 returnTo="account"
                 onError={(msg) => setStatusMsg(msg)}
               />
               <p style={{ fontSize: '0.76rem', color: 'var(--text-muted)', margin: 0 }}>
-                Secured via Google OAuth 2.0 PKCE (<code style={{ fontFamily: 'var(--font-mono)' }}>/auth/callback</code>). Currently operating in <strong>Guest Mode</strong> ({items.length} local items).
+                <strong>Guest Mode</strong> · {items.length} local {items.length === 1 ? 'item' : 'items'}. Sign in to sync across devices.
               </p>
             </div>
           </div>
@@ -257,18 +278,27 @@ export function AccountView() {
                 style={{ width: '100%', height: 170, objectFit: 'cover', borderRadius: 'var(--radius-md)', marginBottom: 12 }}
               />
               <h3 style={{ fontSize: '1.1rem', fontWeight: 700, marginBottom: 6 }}>
-                Private, Local-First & Cloud-Synchronized
+                Your notes stay on this device
               </h3>
               <ul style={{ margin: '0 0 0 18px', fontSize: '0.83rem', color: 'var(--text-secondary)', lineHeight: 1.7 }}>
-                <li>Every table enforces strict PostgreSQL Row-Level Security isolated to your account.</li>
-                <li>Your notes save locally to Dexie IndexedDB first, queuing incremental cloud syncs cleanly offline.</li>
-                <li>When ready, migrate your existing Guest Mode notes into your cloud workspace in one click.</li>
+                <li>Keep writing offline, even without an account.</li>
+                <li>After signing in, choose whether to copy guest notes into your private workspace.</li>
+                <li>Before resetting this device, export a backup or check that your changes have synced.</li>
               </ul>
             </div>
           </div>
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {recovering && (
+            <form className="atlas-card" onSubmit={finishRecovery}>
+              <label>New password
+                <input className="input" type="password" autoComplete="new-password" required minLength={8}
+                  value={newPassword} onChange={e => setNewPassword(e.target.value)} />
+              </label>
+              <button className="btn btn-primary" type="submit" disabled={busy}>Update password</button>
+            </form>
+          )}
           {/* Signed-in Profile Card */}
           <div className="atlas-card" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>

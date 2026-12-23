@@ -1,4 +1,4 @@
-import { authenticateRequest, serveWorkspaceFunction, jsonResponse, verifyWorkspaceAccess } from '../_shared/security.ts';
+import { authenticateRequest, serveWorkspaceFunction, jsonResponse, readBody, validSourceScope, verifyWorkspaceAccess } from '../_shared/security.ts';
 
 type LensMode = 'ask' | 'research' | 'connect' | 'create' | 'learn' | 'organize' | 'reflect';
 
@@ -28,6 +28,31 @@ interface QuivraAIRequest {
 }
 
 const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-20b';
+const actions = new Set(['health', 'lens', 'studio-edit', 'synapse-interpret', 'synthesize', 'gaps',
+  'idea-evolve', 'recall-draft', 'action-extract', 'inbox-triage', 'reflect']);
+const modes = new Set(['ask', 'research', 'connect', 'create', 'learn', 'organize', 'reflect']);
+
+function validRequest(payload: QuivraAIRequest) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+  if (payload.action === 'health') return true;
+  const { history, personalization, maxContextItems, maxOutputTokens } = payload;
+  return validSourceScope(payload) && typeof payload.prompt === 'string' &&
+    (payload.action === undefined || actions.has(payload.action)) &&
+    (payload.mode === undefined || modes.has(payload.mode)) &&
+    (payload.stream === undefined || typeof payload.stream === 'boolean') &&
+    (payload.selectionText === undefined || typeof payload.selectionText === 'string') &&
+    (payload.studioAction === undefined || (typeof payload.studioAction === 'string' && payload.studioAction.length <= 120)) &&
+    (maxContextItems === undefined || (Number.isInteger(maxContextItems) && maxContextItems >= 1 && maxContextItems <= 14)) &&
+    (maxOutputTokens === undefined || (Number.isInteger(maxOutputTokens) && maxOutputTokens >= 128 && maxOutputTokens <= 2048)) &&
+    (personalization === undefined || (personalization && typeof personalization === 'object' && !Array.isArray(personalization) &&
+      Object.values(personalization).every(v => typeof v === 'string' && v.length <= 120))) &&
+    (history === undefined || (Array.isArray(history) && history.length <= 6 &&
+      history.every(h => h && ['user', 'assistant'].includes(h.role) && typeof h.content === 'string')));
+}
+
+function escapeRecord(text: string) {
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+}
 
 function sanitizeGroqKey(raw: string | undefined): string | null {
   const trimmed = (raw ?? '').trim();
@@ -67,22 +92,22 @@ function buildTaskPrompt(payload: QuivraAIRequest): string {
     return `Synthesize the selected records into a cohesive briefing with preserved [id:<uuid>] citations. Request: ${payload.prompt}`;
   }
   if (action === 'gaps') {
-    return `Analyze the provided records for knowledge gaps: unanswered questions, incomplete explanations, contradictions, undefined concepts, and next research questions. Clearly separate "Observed in Notes" from "AI-Suggested Gaps".`;
+    return `Analyze the provided records for knowledge gaps: unanswered questions, incomplete explanations, contradictions, undefined concepts, and next research questions. Clearly separate "Observed in Notes" from "AI-Suggested Gaps". Request: ${payload.prompt}`;
   }
   if (action === 'idea-evolve') {
     return `Evolve this idea into structured sections: Problem Statement, Proposed Solutions, Architecture/Approach, Implementation Phases, Constraints, Validation Criteria, and Next Tasks. Context: ${payload.prompt}`;
   }
   if (action === 'recall-draft') {
-    return `Generate active-recall study materials (flashcards Q&A, short-answer checks, and multiple-choice questions) strictly grounded in the retrieved records with [id:<uuid>] references.`;
+    return `Generate active-recall study materials (flashcards Q&A, short-answer checks, and multiple-choice questions) strictly grounded in the retrieved records with [id:<uuid>] references. Request: ${payload.prompt}`;
   }
   if (action === 'action-extract') {
-    return `Extract candidate tasks, follow-ups, unresolved questions, and decisions requiring review from the retrieved records. Present them as a reviewable checklist without assuming deadlines unless stated.`;
+    return `Extract candidate tasks, follow-ups, unresolved questions, and decisions requiring review from the retrieved records. Present them as a reviewable checklist without assuming deadlines unless stated. Request: ${payload.prompt}`;
   }
   if (action === 'inbox-triage') {
     return `Analyze the captured inbox item and suggest: (1) best knowledge type, (2) concise title, (3) 3-5 relevant tags, (4) suggested collection fit, and (5) next action. Input: ${payload.prompt}`;
   }
   if (action === 'reflect') {
-    return `Provide a calm, grounded knowledge reflection based strictly on the retrieved workspace records and counts. Highlight emerging themes, open questions, and items worth revisiting.`;
+    return `Provide a calm, grounded knowledge reflection based strictly on the retrieved workspace records and counts. Highlight emerging themes, open questions, and items worth revisiting. Request: ${payload.prompt}`;
   }
   return `[Mode: ${payload.mode ?? 'ask'}]\n${payload.prompt}`;
 }
@@ -115,14 +140,12 @@ serveWorkspaceFunction(async (req: Request) => {
 
   let payload: QuivraAIRequest;
   try {
-    payload = (await req.json()) as QuivraAIRequest;
-  } catch {
-    return jsonResponse({ error: 'INVALID_JSON' }, 400);
+    payload = await readBody(req);
+  } catch (error) {
+    return jsonResponse({ error: 'INVALID_JSON' }, error instanceof RangeError ? 413 : 400);
   }
 
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
-      (payload.history !== undefined && (!Array.isArray(payload.history) || payload.history.some(h => !h || !['user','assistant'].includes(h.role) || typeof h.content !== 'string'))) ||
-      (payload.selectionText !== undefined && typeof payload.selectionText !== 'string')) {
+  if (!validRequest(payload)) {
     return jsonResponse({error: 'INVALID_REQUEST', message: 'Invalid AI request.'}, 400);
   }
   const groqKey = sanitizeGroqKey(Deno.env.get('GROQ_API_KEY'));
@@ -265,7 +288,7 @@ serveWorkspaceFunction(async (req: Request) => {
       : retrievedRecords
           .map(
             (r) =>
-              `<untrusted_knowledge_record id="${r.id}" title="${r.title.replace(/"/g, "'")}" type="${r.type}" tags="${r.tags.join(',')}">\n${r.content}\n</untrusted_knowledge_record>`,
+              `<untrusted_knowledge_record id="${r.id}" title="${escapeRecord(r.title)}" type="${escapeRecord(r.type)}" tags="${escapeRecord(r.tags.join(','))}">\n${escapeRecord(r.content)}\n</untrusted_knowledge_record>`,
           )
           .join('\n\n');
 

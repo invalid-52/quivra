@@ -10,6 +10,7 @@ import {
   Trash2,
   AlertTriangle,
   Crosshair,
+  Send,
 } from 'lucide-react';
 import type { KnowledgeItem } from '../types/quivra';
 import { useWorkspace } from '../app/WorkspaceContext';
@@ -272,7 +273,14 @@ export function KnowledgeCard({
           >
             <Crosshair size={13} />
           </button>
-          <button className="icon-btn" title="Share via Relay" aria-label="Share via Relay" onClick={e=>{e.stopPropagation();shareSnapshot(item.title,[item.content,item.url].filter(Boolean).join("\n"));}}>↗</button>
+          <button type="button" className="icon-btn" title="Share via Relay" aria-label="Share via Relay"
+            onClick={e => {
+              e.stopPropagation();
+              shareSnapshot(item.title, [item.content, item.url].filter(Boolean).join('\n'));
+            }}
+          >
+            <Send size={13} />
+          </button>
           <button
             type="button"
             className="icon-btn"

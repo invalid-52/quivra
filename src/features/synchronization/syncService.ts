@@ -1,7 +1,6 @@
 import type { RealtimeChannel, User } from '@supabase/supabase-js';
 import { requireSupabase, supabase } from '../../lib/supabase';
 import {
-  getAccountSyncMeta,
   getSyncConflicts,
   getSyncQueue,
   loadWorkspaceSnapshot,
@@ -39,7 +38,6 @@ export interface SyncStatusReport {
   syncedCount: number;
   conflictsDetected: number;
   errors: string[];
-  lastSyncedAt: number;
 }
 
 export async function ensureUserProfile(user: User): Promise<void> {
@@ -98,12 +96,15 @@ export async function ensureUserWorkspace(userId: string): Promise<string> {
   return created.id;
 }
 
-export async function flushSyncQueue(userId: string, workspaceId: string): Promise<SyncStatusReport> {
-  const flush = () => flushAccountQueue(userId, workspaceId);
+function withAccountLock<T>(userId: string, operation: () => Promise<T>): Promise<T> {
   if (typeof navigator !== 'undefined' && navigator.locks) {
-    return navigator.locks.request(`quivra-sync:${userId}`, flush);
+    return navigator.locks.request(`quivra-sync:${userId}`, operation);
   }
-  return flush();
+  return operation();
+}
+
+export async function flushSyncQueue(userId: string, workspaceId: string): Promise<SyncStatusReport> {
+  return withAccountLock(userId, () => flushAccountQueue(userId, workspaceId));
 }
 
 async function flushAccountQueue(userId: string, workspaceId: string): Promise<SyncStatusReport> {
@@ -116,8 +117,15 @@ async function flushAccountQueue(userId: string, workspaceId: string): Promise<S
   let conflictsDetected = 0;
   const errors: string[] = [];
 
-  for (const entry of pending) {
-    await dexieDb.syncQueue.update(entry.id, { status: 'syncing', updatedAt: Date.now() });
+  for (const snapshot of pending) {
+    // Claim the current payload. A later queued edit can replace a pending snapshot during a network request.
+    const entry = await dexieDb.transaction('rw', dexieDb.syncQueue, async () => {
+      const current = await dexieDb.syncQueue.get(snapshot.id);
+      if (!current || current.status === 'conflict' || current.accountScope !== userId) return;
+      await dexieDb.syncQueue.update(current.id, {status: 'syncing', updatedAt: Date.now()});
+      return current;
+    });
+    if (!entry) continue;
     try {
       const result = await pushSingleMutation(client, userId, workspaceId, entry);
       if (result === 'conflict') {
@@ -138,15 +146,7 @@ async function flushAccountQueue(userId: string, workspaceId: string): Promise<S
     }
   }
 
-  const now = Date.now();
-  await setAccountSyncMeta({
-    accountScope: userId,
-    workspaceId,
-    lastSyncedAt: now,
-    lastSyncError: errors[0],
-  });
-
-  return { syncedCount, conflictsDetected, errors, lastSyncedAt: now };
+  return { syncedCount, conflictsDetected, errors };
 }
 
 async function pushSingleMutation(
@@ -440,12 +440,11 @@ async function readPages<T>(page: (start: number, end: number) => PromiseLike<{d
 }
 
 export async function pullWorkspaceFromCloud(userId: string, workspaceId: string): Promise<{ pulledItems: number }> {
-  const client = requireSupabase();
-  const pendingIds = new Set(
-    (await getSyncQueue(userId))
-      .map((q) => toCloudUuid(q.entityId)),
-  );
+  return withAccountLock(userId, () => pullAccountSnapshot(userId, workspaceId));
+}
 
+async function pullAccountSnapshot(userId: string, workspaceId: string): Promise<{ pulledItems: number }> {
+  const client = requireSupabase();
   const [remoteItems, remoteCols, remoteLinks, remoteCaps, remoteCards, revisions, searches, templates, reviews, files, {data:remotePrefs}] = await Promise.all([
     readPages((a,b) => client.from('knowledge_items').select('*').eq('workspace_id', workspaceId).order('id').range(a,b)),
     readPages((a,b) => client.from('collections').select('*').eq('workspace_id', workspaceId).order('id').range(a,b)),
@@ -459,179 +458,182 @@ export async function pullWorkspaceFromCloud(userId: string, workspaceId: string
     readPages((a,b) => client.from('attachments').select('*').eq('workspace_id', workspaceId).order('id').range(a,b)),
     client.from('workspace_preferences').select('*').eq('workspace_id', workspaceId).maybeSingle().throwOnError(),
   ]);
-  const local = {skipQueue:true, scope:userId};
-  for (const r of revisions) if (!pendingIds.has(r.id)) {
-    await putRevision({id:r.id, itemId:r.item_id, title:r.title, content:r.content, summary:r.summary, createdAt:Date.parse(r.created_at)},local);
-  }
-  for (const r of reviews) if (!pendingIds.has(r.id)) {
-    await putReviewLog({id:r.id, cardId:r.card_id, rating:r.rating as ReviewLog['rating'], previousInterval:r.previous_interval,
-      newInterval:r.new_interval, reviewedAt:Date.parse(r.reviewed_at)},local);
-  }
-  for (const r of searches) if (!pendingIds.has(r.id)) {
-    if (r.deleted_at) await dexieDb.savedSearches.delete(makeScopedKey(userId,r.id));
-    else await putSavedSearch({id:r.id,name:r.name,query:r.query,createdAt:Date.parse(r.created_at)},local);
-  }
-  for (const r of templates) if (!pendingIds.has(r.id)) {
-    if (r.deleted_at) await dexieDb.templates.delete(makeScopedKey(userId,r.id));
-    else await putTemplate({id:r.id,name:r.name,description:r.description,workflow:r.workflow as KnowledgeTemplate['workflow'],
-      type:r.item_type,titlePrefix:r.title_prefix,content:r.content,tags:r.tags,category:r.category ?? undefined},local);
-  }
-  for (const r of files) if (!pendingIds.has(r.id)) {
-    const key = makeScopedKey(userId,r.id);
-    if (r.deleted_at) await dexieDb.attachments.delete(key);
-    else {
-      const existing = await dexieDb.attachments.get(key);
-      await putAttachment({id:r.id,itemId:r.item_id ?? undefined,name:r.name,mimeType:r.mime_type,size:r.size_bytes,
-        dataUrl:existing?.data.dataUrl ?? '',storagePath:r.storage_path,extractedText:r.extracted_text ?? undefined,
-        aiApproved:r.ai_approved,createdAt:Date.parse(r.created_at)},local);
+  return dexieDb.transaction('rw', dexieDb.tables, async () => {
+    // Check the queue after fetching, in the same transaction as applying the cloud snapshot.
+    const pendingIds = new Set((await getSyncQueue(userId)).map(q => toCloudUuid(q.entityId)));
+    const local = {skipQueue:true, scope:userId};
+    for (const r of revisions) if (!pendingIds.has(r.id)) {
+      await putRevision({id:r.id, itemId:r.item_id, title:r.title, content:r.content, summary:r.summary, createdAt:Date.parse(r.created_at)},local);
     }
-  }
+    for (const r of reviews) if (!pendingIds.has(r.id)) {
+      await putReviewLog({id:r.id, cardId:r.card_id, rating:r.rating as ReviewLog['rating'], previousInterval:r.previous_interval,
+        newInterval:r.new_interval, reviewedAt:Date.parse(r.reviewed_at)},local);
+    }
+    for (const r of searches) if (!pendingIds.has(r.id)) {
+      if (r.deleted_at) await dexieDb.savedSearches.delete(makeScopedKey(userId,r.id));
+      else await putSavedSearch({id:r.id,name:r.name,query:r.query,createdAt:Date.parse(r.created_at)},local);
+    }
+    for (const r of templates) if (!pendingIds.has(r.id)) {
+      if (r.deleted_at) await dexieDb.templates.delete(makeScopedKey(userId,r.id));
+      else await putTemplate({id:r.id,name:r.name,description:r.description,workflow:r.workflow as KnowledgeTemplate['workflow'],
+        type:r.item_type,titlePrefix:r.title_prefix,content:r.content,tags:r.tags,category:r.category ?? undefined},local);
+    }
+    for (const r of files) if (!pendingIds.has(r.id)) {
+      const key = makeScopedKey(userId,r.id);
+      if (r.deleted_at) await dexieDb.attachments.delete(key);
+      else {
+        const existing = await dexieDb.attachments.get(key);
+        await putAttachment({id:r.id,itemId:r.item_id ?? undefined,name:r.name,mimeType:r.mime_type,size:r.size_bytes,
+          dataUrl:existing?.data.dataUrl ?? '',storagePath:r.storage_path,extractedText:r.extracted_text ?? undefined,
+          aiApproved:r.ai_approved,createdAt:Date.parse(r.created_at)},local);
+      }
+    }
 
-  for (const col of remoteCols ?? []) {
-    if (pendingIds.has(col.id)) continue;
-    if (col.deleted_at) {
-      await dexieDb.collections.delete(makeScopedKey(userId, col.id));
-    } else {
-      await putCollection(
+    for (const col of remoteCols ?? []) {
+      if (pendingIds.has(col.id)) continue;
+      if (col.deleted_at) {
+        await dexieDb.collections.delete(makeScopedKey(userId, col.id));
+      } else {
+        await putCollection(
+          {
+            id: col.id,
+            name: col.name,
+            description: col.description,
+            icon: col.icon,
+            color: col.color,
+            workflow: col.workflow ?? undefined,
+            parentId: col.parent_id ?? undefined,
+            aiExcluded: col.ai_excluded,
+            version: col.version,
+            createdAt: Date.parse(col.created_at),
+            updatedAt: Date.parse(col.updated_at),
+          },
+          { skipQueue: true, scope: userId },
+        );
+      }
+    }
+
+    let pulledItems = 0;
+    for (const row of remoteItems ?? []) {
+      if (pendingIds.has(row.id)) continue;
+      const key = makeScopedKey(userId, row.id);
+      const cached = await dexieDb.items.get(key);
+      if ((cached?.data.version ?? 0) > row.version) continue;
+      if (row.deleted_at) {
+        await dexieDb.items.delete(key);
+        continue;
+      }
+      await putItem(
         {
-          id: col.id,
-          name: col.name,
-          description: col.description,
-          icon: col.icon,
-          color: col.color,
-          workflow: col.workflow ?? undefined,
-          parentId: col.parent_id ?? undefined,
-          aiExcluded: col.ai_excluded,
-          version: col.version,
-          createdAt: Date.parse(col.created_at),
-          updatedAt: Date.parse(col.updated_at),
+          id: row.id,
+          type: row.type,
+          title: row.title,
+          content: row.content,
+          url: row.url ?? undefined,
+          unsafeUrlNotice: row.unsafe_url_notice ?? undefined,
+          language: row.language ?? undefined,
+          tags: row.tags ?? [],
+          collectionId: row.collection_id ?? undefined,
+          status: row.status as KnowledgeItem['status'],
+          priority: row.priority as KnowledgeItem['priority'],
+          category: row.category ?? undefined,
+          source: row.source ?? undefined,
+          reviewDate: row.review_date ?? undefined,
+          eventDate: row.event_date ?? undefined,
+          pinned: row.pinned,
+          aiRestricted: row.ai_restricted,
+          version: row.version,
+          checklist: (row.checklist as unknown as KnowledgeItem['checklist']) ?? undefined,
+          incubator: (row.incubator as unknown as KnowledgeItem['incubator']) ?? undefined,
+          customProps: (row.custom_props as unknown as KnowledgeItem['customProps']) ?? undefined,
+          attachmentIds: row.attachment_ids ?? [],
+          legacyId: row.legacy_id ?? undefined,
+          createdAt: Date.parse(row.created_at),
+          updatedAt: Date.parse(row.updated_at),
+          accessedAt: Date.parse(row.accessed_at),
+          completedAt: row.completed_at ? Date.parse(row.completed_at) : undefined,
+          trashedAt: row.trashed_at ? Date.parse(row.trashed_at) : undefined,
         },
         { skipQueue: true, scope: userId },
       );
+      pulledItems++;
     }
-  }
 
-  let pulledItems = 0;
-  for (const row of remoteItems ?? []) {
-    if (pendingIds.has(row.id)) continue;
-    if (row.deleted_at) {
-      await dexieDb.items.delete(makeScopedKey(userId, row.id));
-      continue;
+    for (const lnk of remoteLinks ?? []) {
+      if (pendingIds.has(lnk.id)) continue;
+      if (lnk.deleted_at) {
+        await dexieDb.links.delete(makeScopedKey(userId, lnk.id));
+      } else {
+        await putLink(
+          {
+            id: lnk.id,
+            sourceId: lnk.source_id,
+            targetId: lnk.target_id,
+            relationType: lnk.relation_type as KnowledgeLink['relationType'],
+            note: lnk.note ?? undefined,
+            createdAt: Date.parse(lnk.created_at),
+          },
+          { skipQueue: true, scope: userId },
+        );
+      }
     }
-    await putItem(
-      {
-        id: row.id,
-        type: row.type,
-        title: row.title,
-        content: row.content,
-        url: row.url ?? undefined,
-        unsafeUrlNotice: row.unsafe_url_notice ?? undefined,
-        language: row.language ?? undefined,
-        tags: row.tags ?? [],
-        collectionId: row.collection_id ?? undefined,
-        status: row.status as KnowledgeItem['status'],
-        priority: row.priority as KnowledgeItem['priority'],
-        category: row.category ?? undefined,
-        source: row.source ?? undefined,
-        reviewDate: row.review_date ?? undefined,
-        eventDate: row.event_date ?? undefined,
-        pinned: row.pinned,
-        aiRestricted: row.ai_restricted,
-        version: row.version,
-        checklist: (row.checklist as unknown as KnowledgeItem['checklist']) ?? undefined,
-        incubator: (row.incubator as unknown as KnowledgeItem['incubator']) ?? undefined,
-        customProps: (row.custom_props as unknown as KnowledgeItem['customProps']) ?? undefined,
-        attachmentIds: row.attachment_ids ?? [],
-        legacyId: row.legacy_id ?? undefined,
-        createdAt: Date.parse(row.created_at),
-        updatedAt: Date.parse(row.updated_at),
-        accessedAt: Date.parse(row.accessed_at),
-        completedAt: row.completed_at ? Date.parse(row.completed_at) : undefined,
-        trashedAt: row.trashed_at ? Date.parse(row.trashed_at) : undefined,
-      },
-      { skipQueue: true, scope: userId },
-    );
-    pulledItems++;
-  }
 
-  for (const lnk of remoteLinks ?? []) {
-    if (pendingIds.has(lnk.id)) continue;
-    if (lnk.deleted_at) {
-      await dexieDb.links.delete(makeScopedKey(userId, lnk.id));
-    } else {
-      await putLink(
-        {
-          id: lnk.id,
-          sourceId: lnk.source_id,
-          targetId: lnk.target_id,
-          relationType: lnk.relation_type as KnowledgeLink['relationType'],
-          note: lnk.note ?? undefined,
-          createdAt: Date.parse(lnk.created_at),
-        },
-        { skipQueue: true, scope: userId },
-      );
+    for (const cap of remoteCaps ?? []) {
+      if (pendingIds.has(cap.id)) continue;
+      if (cap.deleted_at) {
+        await dexieDb.capsules.delete(makeScopedKey(userId, cap.id));
+      } else {
+        await putCapsule(
+          {
+            id: cap.id,
+            name: cap.name,
+            description: cap.description,
+            icon: cap.icon,
+            color: cap.color,
+            itemIds: cap.item_ids ?? [],
+            createdAt: Date.parse(cap.created_at),
+            updatedAt: Date.parse(cap.updated_at),
+          },
+          { skipQueue: true, scope: userId },
+        );
+      }
     }
-  }
 
-  for (const cap of remoteCaps ?? []) {
-    if (pendingIds.has(cap.id)) continue;
-    if (cap.deleted_at) {
-      await dexieDb.capsules.delete(makeScopedKey(userId, cap.id));
-    } else {
-      await putCapsule(
-        {
-          id: cap.id,
-          name: cap.name,
-          description: cap.description,
-          icon: cap.icon,
-          color: cap.color,
-          itemIds: cap.item_ids ?? [],
-          createdAt: Date.parse(cap.created_at),
-          updatedAt: Date.parse(cap.updated_at),
-        },
-        { skipQueue: true, scope: userId },
-      );
+    for (const card of remoteCards ?? []) {
+      if (pendingIds.has(card.id)) continue;
+      if (card.deleted_at) {
+        await dexieDb.flashcards.delete(makeScopedKey(userId, card.id));
+      } else {
+        await putFlashcard(
+          {
+            id: card.id,
+            itemId: card.item_id ?? undefined,
+            front: card.front,
+            back: card.back,
+            deck: card.deck,
+            intervalDays: card.interval_days,
+            ease: Number(card.ease),
+            repetitions: card.repetitions,
+            dueAt: Date.parse(card.due_at),
+            lastReviewedAt: card.last_reviewed_at ? Date.parse(card.last_reviewed_at) : undefined,
+            createdAt: Date.parse(card.created_at),
+          },
+          { skipQueue: true, scope: userId },
+        );
+      }
     }
-  }
 
-  for (const card of remoteCards ?? []) {
-    if (pendingIds.has(card.id)) continue;
-    if (card.deleted_at) {
-      await dexieDb.flashcards.delete(makeScopedKey(userId, card.id));
-    } else {
-      await putFlashcard(
-        {
-          id: card.id,
-          itemId: card.item_id ?? undefined,
-          front: card.front,
-          back: card.back,
-          deck: card.deck,
-          intervalDays: card.interval_days,
-          ease: Number(card.ease),
-          repetitions: card.repetitions,
-          dueAt: Date.parse(card.due_at),
-          lastReviewedAt: card.last_reviewed_at ? Date.parse(card.last_reviewed_at) : undefined,
-          createdAt: Date.parse(card.created_at),
-        },
-        { skipQueue: true, scope: userId },
-      );
+    if (!pendingIds.has(toCloudUuid(userId)) && remotePrefs && typeof remotePrefs.preferences === 'object' && remotePrefs.preferences && Object.keys(remotePrefs.preferences).length > 0) {
+      const merged = remotePrefs.preferences as unknown as WorkspacePreferences;
+      await savePreferences(merged, { skipQueue: true, scope: userId });
     }
-  }
 
-  if (!pendingIds.has(toCloudUuid(userId)) && remotePrefs && typeof remotePrefs.preferences === 'object' && remotePrefs.preferences && Object.keys(remotePrefs.preferences).length > 0) {
-    const merged = remotePrefs.preferences as unknown as WorkspacePreferences;
-    await savePreferences(merged, { skipQueue: true, scope: userId });
-  }
+    if (pendingIds.size === 0) {
+      await setAccountSyncMeta({accountScope:userId, workspaceId, lastSyncedAt:Date.now()});
+    }
 
-  const prevMeta = await getAccountSyncMeta(userId);
-  await setAccountSyncMeta({
-    ...prevMeta,
-    accountScope: userId,
-    workspaceId,
-    lastSyncedAt: Date.now(),
+    return { pulledItems };
   });
-
-  return { pulledItems };
 }
 
 export async function resolveConflictChoice(

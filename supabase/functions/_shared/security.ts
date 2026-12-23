@@ -10,6 +10,35 @@ const origins = new Set([
   'http://127.0.0.1:4173', 'http://localhost:4173',
 ]);
 
+export function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value);
+}
+
+export function validSourceScope(scope: { workspaceId: string; collectionId?: string; selectedItemIds?: string[] }) {
+  return isUuid(scope.workspaceId) &&
+    (scope.collectionId === undefined || isUuid(scope.collectionId)) &&
+    (scope.selectedItemIds === undefined || (Array.isArray(scope.selectedItemIds) &&
+      scope.selectedItemIds.length <= 10 && scope.selectedItemIds.every(isUuid)));
+}
+
+export async function readBody(req: Request, maxBody = 196_608) {
+  const reader = req.body?.getReader();
+  if (!reader) throw Error();
+  const buffer = new Uint8Array(maxBody);
+  let size = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (size + value.length > maxBody) {
+      await reader.cancel();
+      throw new RangeError();
+    }
+    buffer.set(value, size);
+    size += value.length;
+  }
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, size)));
+}
+
 export function serveWorkspaceFunction(handle: (request: Request) => Promise<Response>) {
   Deno.serve(async request => {
     const origin = request.headers.get('Origin');

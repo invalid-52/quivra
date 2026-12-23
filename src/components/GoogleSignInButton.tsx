@@ -14,17 +14,22 @@ export function GoogleSignInButton({
 }: GoogleSignInButtonProps) {
   const { signInWithGoogle, supabaseConfigured } = useWorkspace();
   const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState('');
 
   const handleClick = async () => {
     setBusy(true);
-    const res = await signInWithGoogle(returnTo);
+    setFailure('');
+    const res = await signInWithGoogle(returnTo).catch(() => ({
+      ok: false, error: 'Unable to start Google sign-in. Please try again.',
+    }));
     if (!res.ok) {
       setBusy(false);
-      onError?.(res.error ?? 'Unable to launch Google OAuth.');
+      (onError ?? setFailure)(res.error ?? 'Unable to start Google sign-in.');
     }
   };
 
   return (
+    <>
     <button
       type="button"
       className="btn"
@@ -58,7 +63,9 @@ export function GoogleSignInButton({
           d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
         />
       </svg>
-      <span>{busy ? 'Redirecting to Google…' : label}</span>
+      <span>{busy ? 'Connecting…' : label}</span>
     </button>
+    {failure && <p role="alert">{failure}</p>}
+    </>
   );
 }

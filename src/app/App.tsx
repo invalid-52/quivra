@@ -17,6 +17,7 @@ import {
   Palette,
   PanelRight,
   Plus,
+  Radio,
   RefreshCw,
   Search,
   Settings,
@@ -133,6 +134,12 @@ function QuivraShell() {
 
   const themeMode = THEME_PRESETS[preferences.themePreset]?.mode ?? 'dark';
   const markSrc = themeMode === 'light' ? '/assets/brand/quivra-mark-light.svg' : '/assets/brand/quivra-mark.svg';
+  const relayLink = (
+    <a className="rail-item" href="/relay" aria-label="Relay" title="Relay">
+      <Radio size={17} />
+      {!railCollapsed && <span className="rail-item-label">Relay</span>}
+    </a>
+  );
 
   const getDestLabel = (id: DestinationId): string => {
     const meta = DEST_META[id];
@@ -270,10 +277,11 @@ function QuivraShell() {
                 {!railCollapsed && <span className="rail-item-label">{label}</span>}
                 {!railCollapsed && badge !== null && <span className="rail-badge">{badge}</span>}
               </button>
+              {id === 'capture' && relayLink}
               </React.Fragment>
             );
           })}
-          <a className="rail-item" href="/relay"><Layers size={17}/> Relay</a>
+          {!preferences.navOrder.includes('capture') && relayLink}
         </nav>
 
         <div className="rail-footer">
@@ -460,12 +468,20 @@ function QuivraShell() {
 }
 
 export default function App() {
-  const [path,setPath]=useState(location.pathname);
-  useEffect(()=>{const update=()=>setPath(location.pathname);window.addEventListener('popstate',update);return()=>window.removeEventListener('popstate',update);},[]);
-  if(path==='/') return <React.Suspense fallback={null}><Landing/></React.Suspense>;
+  const [path, setPath] = useState(location.pathname);
+  useEffect(() => {
+    const update = () => setPath(location.pathname);
+    window.addEventListener('popstate', update);
+    return () => window.removeEventListener('popstate', update);
+  }, []);
+  if (path === '/') return <React.Suspense fallback={null}><Landing /></React.Suspense>;
   return (
     <WorkspaceProvider>
-      {path==='/relay'?<React.Suspense fallback={<p role="status">Opening Relay…</p>}><RelayView/></React.Suspense>:<QuivraShell />}
+      {path === '/relay' ? (
+        <React.Suspense fallback={<p role="status">Opening Relay…</p>}>
+          <RelayView />
+        </React.Suspense>
+      ) : <QuivraShell />}
     </WorkspaceProvider>
   );
 }

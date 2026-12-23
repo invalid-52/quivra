@@ -50,7 +50,7 @@ import { applyThemeToDocument } from '../utils/theme';
 import { generateId } from '../utils/ids';
 import { createDemoWorkspace } from '../utils/demoData';
 import { validateExternalUrl } from '../utils/security';
-import { getOAuthCallbackUrl, isSupabaseConfigured, supabase } from '../lib/supabase';
+import { checkGoogleSignIn, getOAuthCallbackUrl, isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
   ensureUserProfile,
   ensureUserWorkspace,
@@ -330,6 +330,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const refreshSyncIndicators = useCallback(async () => {
     const scope = authUserRef.current?.id ?? 'guest';
     const [q, conf] = await Promise.all([getSyncQueue(scope), getSyncConflicts(scope)]);
+    if (scope !== (authUserRef.current?.id ?? 'guest')) return;
     setSyncQueue(q);
     setSyncConflicts(conf);
   }, []);
@@ -355,9 +356,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       await pullWorkspaceFromCloud(user.id, wsId);
       if (authUserRef.current?.id !== user.id) return;
       await hydrate(false);
-      setLastSyncedAt(pushRes.lastSyncedAt);
+      if (authUserRef.current?.id !== user.id) return;
+      const outstanding = await getSyncQueue(user.id);
+      if (authUserRef.current?.id !== user.id) return;
       setLastSyncError(pushRes.errors[0] ?? null);
-      setSyncState(pushRes.errors.length > 0 ? 'error' : 'synced');
+      setSyncState(pushRes.errors.length ? 'error' : outstanding.length ? 'idle' : 'synced');
       if (pushRes.conflictsDetected > 0) {
         pushToast({
           tone: 'warning',
@@ -365,6 +368,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         });
       }
     } catch (err) {
+      if (authUserRef.current?.id !== user.id) return;
       const msg = err instanceof Error ? err.message : 'Cloud sync failed.';
       setLastSyncError(msg);
       setSyncState('error');
@@ -373,6 +377,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
   }, [hydrate, pushToast]);
 
+  // React StrictMode can replay the bootstrap effect before PKCE exchange finishes.
+  const pendingExchange = useRef<ReturnType<NonNullable<typeof supabase>['auth']['exchangeCodeForSession']> | null>(null);
+
   // Bootstrap Supabase session + account-isolated Dexie scope
   useEffect(() => {
     let mounted = true;
@@ -380,6 +387,38 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
     const activateSession = async (session: Session | null) => {
       if (!mounted) return;
+      const previousOwner = authUserRef.current?.id;
+      if (previousOwner !== session?.user.id) {
+        if (previousOwner) {
+          try { sessionStorage.removeItem('quivra-lens-draft:' + previousOwner); }
+          catch { /* Storage may be unavailable in private browsing. */ }
+        }
+        // Clear the previous view even if opening the next account's local storage fails.
+        itemsRef.current = [];
+        prefsRef.current = DEFAULT_PREFERENCES;
+        setItems([]);
+        setCollections([]);
+        setLinks([]);
+        setRevisions([]);
+        setAttachments([]);
+        setFlashcards([]);
+        setReviewLogs([]);
+        setCapsules([]);
+        setSavedSearches([]);
+        setTemplates([]);
+        setPreferences(DEFAULT_PREFERENCES);
+        setGuestItemCount(0);
+        setLastSyncedAt(null);
+        setSyncState(isSupabaseConfigured() ? 'idle' : 'local-only');
+        setProfile({displayName:'Atlas Explorer',bio:'',avatarPath:null});
+        setSelectedCollectionId(null);
+        setCommandPaletteOpen(false);
+        setInspectorOpen(false);
+        setToasts([]);
+        setSyncQueue([]);
+        setSyncConflicts([]);
+        setLastSyncError(null);
+      }
       setReady(false);
       setWorkspaceId(null);
       workspaceIdRef.current = null;
@@ -405,6 +444,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       const uid = session.user.id;
       setActiveAccountScope(uid);
       await hydrate(false);
+      if (!mounted || authUserRef.current?.id !== uid) return;
 
       const meta = (session.user.user_metadata ?? {}) as { full_name?: string; name?: string; display_name?: string };
       setProfile((prev) => ({
@@ -448,79 +488,74 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           if (channel && supabase) void supabase.removeChannel(channel);
         };
       } catch (err) {
+        if (!mounted || authUserRef.current?.id !== uid) return;
         setLastSyncError(err instanceof Error ? err.message : 'Unable to connect workspace.');
         setSyncState(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error');
       }
     };
 
-    // Process /auth/callback PKCE return safely without double-exchange
-    const isCallbackRoute = typeof window !== 'undefined' && window.location.pathname === '/auth/callback';
-    if (isCallbackRoute) {
-      const searchParams = new URLSearchParams(window.location.search);
-      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-      const oauthError =
-        searchParams.get('error_description') ||
-        searchParams.get('error') ||
-        hashParams.get('error_description') ||
-        hashParams.get('error');
-      if (oauthError) {
-        setAuthCallback({ active: true, processing: false, error: oauthError });
+    const isCallbackRoute = window.location.pathname === '/auth/callback';
+    let lastHandledScope: string | null = null;
+    const acceptSession = (session: Session | null) => {
+      if (!mounted) return;
+      const nextScope = session?.user.id ?? 'guest';
+      if (lastHandledScope === nextScope) {
+        setAuthSession(session);
+        return;
       }
-    }
-
-    const finalizeCallbackIfSucceeded = (session: Session | null) => {
-      if (!isCallbackRoute || window.location.pathname !== '/auth/callback' || !session?.user || !mounted) return;
-      if (new URLSearchParams(window.location.search).has('error') || new URLSearchParams(window.location.hash.slice(1)).has('error')) return;
-      const returnDest = (sessionStorage.getItem('quivra-auth-return-dest') as DestinationId | null) || 'account';
-      sessionStorage.removeItem('quivra-auth-return-dest');
-      window.history.replaceState({}, '', '/');
-      setAuthCallback({ active: false, processing: false, error: null });
-      setDestination(returnDest);
-      pushToast({ tone: 'success', message: 'Signed in with Google via secure PKCE.' });
+      lastHandledScope = nextScope;
+      void activateSession(session);
     };
 
-    let lastHandledScope: string | null = null;
-
     if (supabase) {
-      const { data: authSub } = supabase.auth.onAuthStateChange((_event, session) => {
-        const nextScope = session?.user?.id ?? 'guest';
-        if (session?.user) finalizeCallbackIfSucceeded(session);
-        if (lastHandledScope === nextScope) {
-          setAuthSession(session);
+      const client = supabase;
+      const { data: authSub } = client.auth.onAuthStateChange((_event, session) => {
+        // An existing session is not evidence that this callback succeeded.
+        if (isCallbackRoute && window.location.pathname === '/auth/callback') return;
+        acceptSession(session);
+      });
+
+      const bootstrap = async () => {
+        const { data } = await client.auth.getSession();
+        if (!mounted) return;
+        if (!isCallbackRoute) {
+          acceptSession(data.session);
           return;
         }
-        lastHandledScope = nextScope;
-        void activateSession(session);
-      });
-      void supabase.auth.getSession().then(async ({ data, error }) => {
-        if (!mounted) return;
-        if (isCallbackRoute && !data.session && !error) {
-          const code = new URLSearchParams(window.location.search).get('code');
-          if (code && supabase) {
-            const { data: exchanged, error: exErr } = await supabase.auth.exchangeCodeForSession(code);
-            if (exErr) {
-              setAuthCallback({ active: true, processing: false, error: exErr.message });
-              return;
-            }
-            if (exchanged.session) {
-              finalizeCallbackIfSucceeded(exchanged.session);
-              lastHandledScope = exchanged.session.user.id;
-              void activateSession(exchanged.session);
-              return;
-            }
-          } else if (!new URLSearchParams(window.location.search).get('error')) {
-            setAuthCallback({
-              active: true,
-              processing: false,
-              error: 'No OAuth authorization code or active session was returned.',
-            });
-          }
+        const query = new URLSearchParams(window.location.search);
+        const hash = new URLSearchParams(window.location.hash.slice(1));
+        const code = query.get('code');
+        const failure = query.get('error_description') || query.get('error') ||
+          hash.get('error_description') || hash.get('error');
+        if (failure || !code) {
+          acceptSession(data.session);
+          setAuthCallback({ active:true, processing:false, error:failure || 'No authorization code was returned. Please sign in again.' });
+          return;
         }
-        if (data.session?.user) finalizeCallbackIfSucceeded(data.session);
-        const nextScope = data.session?.user?.id ?? 'guest';
-        if (lastHandledScope === nextScope) return;
-        lastHandledScope = nextScope;
-        void activateSession(data.session);
+        pendingExchange.current ??= client.auth.exchangeCodeForSession(code);
+        const result = await pendingExchange.current;
+        if (!mounted) return;
+        if (result.error || !result.data.session) {
+          acceptSession(data.session);
+          setAuthCallback({active:true, processing:false, error:'This link is invalid or expired. Request a new link in this browser.'});
+          return;
+        }
+        const recovery = 'redirectType' in result.data && result.data.redirectType === 'recovery';
+        let destination: DestinationId | null = null;
+        try {
+          destination = sessionStorage.getItem('quivra-auth-return-dest') as DestinationId | null;
+          sessionStorage.removeItem('quivra-auth-return-dest');
+        } catch { /* The callback can still open Account. */ }
+        const next = !recovery && destination && DEFAULT_NAV_ORDER.includes(destination) ? destination : 'account';
+        window.history.replaceState({}, '', '/' + next + (recovery ? '?recovery' : ''));
+        setCurrentDestination(next);
+        setAuthCallback({active:false, processing:false, error:null});
+        acceptSession(result.data.session);
+      };
+      void bootstrap().catch(() => {
+        if (!mounted) return;
+        if (isCallbackRoute) setAuthCallback({active:true, processing:false, error:'Sign-in could not finish. Check your connection and retry.'});
+        acceptSession(null);
       });
       return () => {
         mounted = false;
@@ -1171,9 +1206,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const signInWithGoogle = useCallback(async (returnTo?: DestinationId) => {
     if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
-    if (typeof window !== 'undefined') {
+    const unavailable = await checkGoogleSignIn();
+    if (unavailable) return {ok: false, error: unavailable};
+    try {
       sessionStorage.setItem('quivra-auth-return-dest', returnTo ?? destination);
-    }
+    } catch { /* The callback can still open Account. */ }
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
@@ -1201,7 +1238,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     const { data, error } = await supabase.auth.signUp({
       email: email.trim(),
       password,
-      options: { data: { display_name: displayName.trim() || 'Atlas Explorer' } },
+      options: { emailRedirectTo: getOAuthCallbackUrl(), data: { display_name: displayName.trim() || 'Atlas Explorer' } },
     });
     if (error) return { ok: false, error: error.message };
     const needsConfirmation = !data.session;
@@ -1217,7 +1254,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const sendPasswordReset = useCallback(async (email: string) => {
     if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
     const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-      redirectTo: window.location.origin,
+      redirectTo: getOAuthCallbackUrl(),
     });
     if (error) return { ok: false, error: error.message };
     return { ok: true };
@@ -1228,7 +1265,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     if (authUserRef.current && workspaceIdRef.current && navigator.onLine) {
       await flushSyncQueue(authUserRef.current.id, workspaceIdRef.current).catch(() => {});
     }
-    await supabase.auth.signOut();
+    const {error} = await supabase.auth.signOut({scope:'local'});
+    if (error) {
+      pushToast({tone:'error',message:'Sign-out failed. Check your connection and try again.'});
+      return;
+    }
     pushToast({ tone: 'info', message: 'Signed out. Switched cleanly to Guest mode.' });
   }, [pushToast]);
 

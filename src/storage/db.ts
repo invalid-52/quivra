@@ -229,10 +229,12 @@ export async function savePreferences(
   options: { skipQueue?: boolean; scope?: string } = {},
 ): Promise<void> {
   const scope = options.scope ?? activeScope;
-  await dexieDb.preferences.put({ accountScope: scope, value: preferences });
-  if (!options.skipQueue) {
-    await enqueueSyncMutation('preferences', scope, 'upsert', preferences, 1, scope);
-  }
+  await dexieDb.transaction('rw', dexieDb.preferences, dexieDb.syncQueue, async () => {
+    await dexieDb.preferences.put({ accountScope: scope, value: preferences });
+    if (!options.skipQueue) {
+      await enqueueSyncMutation('preferences', scope, 'upsert', preferences, 1, scope);
+    }
+  });
 }
 
 export async function putItem(
@@ -240,16 +242,18 @@ export async function putItem(
   options: { skipQueue?: boolean; scope?: string } = {},
 ): Promise<void> {
   const scope = options.scope ?? activeScope;
-  await dexieDb.items.put({
-    scopedKey: makeScopedKey(scope, item.id),
-    accountScope: scope,
-    id: item.id,
-    data: item,
-    updatedAt: item.updatedAt,
+  await dexieDb.transaction('rw', dexieDb.items, dexieDb.syncQueue, async () => {
+    await dexieDb.items.put({
+      scopedKey: makeScopedKey(scope, item.id),
+      accountScope: scope,
+      id: item.id,
+      data: item,
+      updatedAt: item.updatedAt,
+    });
+    if (!options.skipQueue) {
+      await enqueueSyncMutation('item', item.id, 'upsert', item, item.version ?? 1, scope);
+    }
   });
-  if (!options.skipQueue) {
-    await enqueueSyncMutation('item', item.id, 'upsert', item, item.version ?? 1, scope);
-  }
 }
 
 export async function bulkPutItems(
@@ -257,20 +261,22 @@ export async function bulkPutItems(
   options: { skipQueue?: boolean; scope?: string } = {},
 ): Promise<void> {
   const scope = options.scope ?? activeScope;
-  await dexieDb.items.bulkPut(
-    items.map((item) => ({
-      scopedKey: makeScopedKey(scope, item.id),
-      accountScope: scope,
-      id: item.id,
-      data: item,
-      updatedAt: item.updatedAt,
-    })),
-  );
-  if (!options.skipQueue && scope !== 'guest') {
-    for (const item of items) {
-      await enqueueSyncMutation('item', item.id, 'upsert', item, item.version ?? 1, scope);
+  await dexieDb.transaction('rw', dexieDb.items, dexieDb.syncQueue, async () => {
+    await dexieDb.items.bulkPut(
+      items.map((item) => ({
+        scopedKey: makeScopedKey(scope, item.id),
+        accountScope: scope,
+        id: item.id,
+        data: item,
+        updatedAt: item.updatedAt,
+      })),
+    );
+    if (!options.skipQueue && scope !== 'guest') {
+      for (const item of items) {
+        await enqueueSyncMutation('item', item.id, 'upsert', item, item.version ?? 1, scope);
+      }
     }
-  }
+  });
 }
 
 export async function deleteItemPermanent(

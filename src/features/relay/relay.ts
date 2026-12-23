@@ -19,6 +19,7 @@ export interface RecordInfo {
 }
 export const emptyEntry: Entry = { content: '', language: '', kind: 'text' };
 export function safeLink(value: string) {
+  if (!/^https?:\/\/[^\s\\]+$/i.test(value)) return null;
   try {
     const url = new URL(value);
     return ['http:', 'https:'].includes(url.protocol) &&
@@ -47,41 +48,118 @@ export function detect(content: string): Kind {
   return 'text';
 }
 export function formatCode(value: string) {
-  const raw = value
+  const input = value
     .trim()
-    .toUpperCase()
-    .replace(/^QVR[-\s]?/, '')
-    .replace(/[-\s]/g, '')
-    .slice(0, 12);
+    .replace(/^https?:\/\/[^/]+\/relay\/?#/i, '')
+    .toUpperCase();
+  // Keep partially typed prefixes editable, including when backspacing.
+  if ('QVR-'.startsWith(input)) return input;
+  const compact = input.replace(/[-\s]/g, '');
+  const prefixed =
+    /^QVR[-\s]/.test(input) ||
+    (compact.startsWith('QVR') && compact.length !== 12);
+  const raw = prefixed ? compact.slice(3) : compact;
+  if (raw.length > 12) return input;
   return raw ? 'QVR-' + (raw.match(/.{1,4}/g) || []).join('-') : '';
 }
+
+export const validCode = (value: string) =>
+  /^QVR-(?:[2-9A-HJ-NP-Z]{4}-){2}[2-9A-HJ-NP-Z]{4}$/.test(value);
+
+function isValidResponse(op: string, value: unknown) {
+  if (!value || typeof value !== 'object') return false;
+  if (op === 'create' || op === 'rotate')
+    return (
+      'code' in value &&
+      typeof value.code === 'string' &&
+      validCode(value.code) &&
+      'id' in value &&
+      typeof value.id === 'string'
+    );
+  if (op === 'retrieve')
+    return (
+      'title' in value &&
+      typeof value.title === 'string' &&
+      'items' in value &&
+      Array.isArray(value.items) &&
+      value.items.length > 0 &&
+      value.items.length <= 20 &&
+      value.items.every(
+        (item) =>
+          typeof item?.content === 'string' &&
+          typeof item.language === 'string' &&
+          ['text', 'code', 'markdown', 'links', 'json'].includes(item.kind),
+      )
+    );
+  if (op === 'list')
+    return (
+      'records' in value &&
+      Array.isArray(value.records) &&
+      value.records.every(
+        (record) =>
+          typeof record?.id === 'string' &&
+          typeof record.title === 'string' &&
+          Array.isArray(record.kinds),
+      )
+    );
+  return 'ok' in value && value.ok === true;
+}
+
 export async function relayRequest<T>(
   op: string,
   body: Record<string, unknown> = {},
+  ownerId?: string,
 ): Promise<T> {
+  if (!navigator.onLine) throw Error('You’re offline. Reconnect to use Relay.');
   const client = requireSupabase();
   const session =
     op === 'retrieve' ? null : (await client.auth.getSession()).data.session;
-  if (op !== 'retrieve' && !session)
-    throw Error('Sign in to create or manage a Relay.');
-  const response = await fetch(
-    import.meta.env.VITE_SUPABASE_URL + '/functions/v1/relay',
-    {
-      method: 'POST',
-      cache: 'no-store',
-      referrerPolicy: 'no-referrer',
-      signal: AbortSignal.timeout(30000),
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
-        ...(session ? { Authorization: 'Bearer ' + session.access_token } : {}),
+  if (op !== 'retrieve' && (!session || session.user.id !== ownerId))
+    throw Error('Your account changed. Sign in again before continuing.');
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 30_000);
+  try {
+    const response = await fetch(
+      import.meta.env.VITE_SUPABASE_URL.trim() + '/functions/v1/relay',
+      {
+        method: 'POST',
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY.trim(),
+          ...(session
+            ? { Authorization: 'Bearer ' + session.access_token }
+            : {}),
+        },
+        body: JSON.stringify({ op, ...body }),
       },
-      body: JSON.stringify({ op, ...body }),
-    },
-  );
-  const result = await response.json();
-  if (!response.ok) throw Error(result.message || 'Relay request failed.');
-  return result;
+    );
+    const result = await response.json().catch(() => null);
+    if (response.status === 401)
+      throw Error('Your session has expired. Sign in again.');
+    if (response.status === 429)
+      throw Error(result?.message || 'Too many requests. Try again later.');
+    if (!response.ok)
+      throw Error(result?.message || 'Relay is unavailable. Try again later.');
+    if (!isValidResponse(op, result))
+      throw Error(
+        'Relay returned an incomplete response. Check the transfer before retrying.',
+      );
+    return result;
+  } catch (error) {
+    if (controller.signal.aborted || error instanceof TypeError) {
+      const hint =
+        op === 'create' || op === 'rotate'
+          ? 'Check My Relays before trying again.'
+          : 'Check your connection and try again.';
+      throw Error('Relay could not confirm the request. ' + hint);
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
+  }
 }
 
 // Workspace snapshots travel only in memory until the sender confirms publication.

@@ -94,7 +94,11 @@ export function ThoughtStudioView() {
   const [recoveryCandidate, setRecoveryCandidate] = useState<string | null>(null);
   const [showRevisions, setShowRevisions] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
-  const [aiComparison, setAiComparison] = useState<{ actionLabel: string; before: string; after: string } | null>(null);
+  const [aiComparison, setAiComparison] = useState<{
+    actionLabel: string; original: string; start: number; end: number; after: string;
+  } | null>(null);
+  const draftRef = useRef(contentDraft);
+  draftRef.current = contentDraft;
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -111,6 +115,7 @@ export function ThoughtStudioView() {
     }
     if (currentIdRef.current !== selectedItem.id) {
       currentIdRef.current = selectedItem.id;
+      setAiComparison(null);
       setTitleDraft(selectedItem.title);
       setContentDraft(selectedItem.content);
       setUrlDraft(selectedItem.url ?? '');
@@ -295,10 +300,14 @@ export function ThoughtStudioView() {
       return;
     }
     const el = textareaRef.current;
-    const selectedText =
-      el && el.selectionEnd > el.selectionStart
-        ? contentDraft.slice(el.selectionStart, el.selectionEnd)
-        : contentDraft;
+    const range = el && el.selectionEnd > el.selectionStart;
+    const start = range ? el.selectionStart : 0;
+    const end = range ? el.selectionEnd : contentDraft.length;
+    const selectedText = contentDraft.slice(start, end);
+    if (!selectedText.trim() || selectedText.length > 6000) {
+      pushToast({ tone: 'warning', message: 'Select a passage of up to 6,000 characters for an AI edit.' });
+      return;
+    }
 
     const actionDef = STUDIO_AI_ACTIONS.find((a) => a.id === actionId);
     setAiBusy(true);
@@ -312,11 +321,14 @@ export function ThoughtStudioView() {
       selectedItemIds: [selectedItem.id],
     });
     setAiBusy(false);
+    if (currentIdRef.current !== selectedItem.id) return;
 
     if (res.ok && res.output) {
       setAiComparison({
         actionLabel: actionDef?.label ?? actionId,
-        before: selectedText,
+        original: contentDraft,
+        start,
+        end,
         after: res.output,
       });
     } else {
@@ -459,7 +471,17 @@ export function ThoughtStudioView() {
           >
             <Save size={13} /> Checkpoint
           </button>
-          <button className="btn btn-sm" onClick={()=>shareSnapshot(titleDraft,window.getSelection()?.toString()||[contentDraft,urlDraft].filter(Boolean).join("\n"))}>Share via Relay</button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              const editor = textareaRef.current;
+              const selection = editor && contentDraft.slice(editor.selectionStart, editor.selectionEnd);
+              shareSnapshot(titleDraft, selection || [contentDraft, urlDraft].filter(Boolean).join('\n'));
+            }}
+          >
+            Share via Relay
+          </button>
           <button
             type="button"
             className="btn btn-sm"
@@ -744,14 +766,15 @@ export function ThoughtStudioView() {
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
+                disabled={contentDraft !== aiComparison.original || saveState !== 'saved'}
                 onClick={async () => {
                   await createRevisionSnapshot(selectedItem.id, `Pre-AI (${aiComparison.actionLabel})`);
-                  pushContentEdit(aiComparison.after);
+                  if (draftRef.current !== aiComparison.original || currentIdRef.current !== selectedItem.id) return;
+                  pushContentEdit(contentDraft.slice(0, aiComparison.start) + aiComparison.after + contentDraft.slice(aiComparison.end));
                   setAiComparison(null);
-                  pushToast({ tone: 'success', message: 'Replaced content (revision checkpoint preserved).' });
                 }}
               >
-                Replace Content
+                {aiComparison.start || aiComparison.end < aiComparison.original.length ? 'Replace Selection' : 'Replace Content'}
               </button>
               <button
                 type="button"
@@ -766,7 +789,9 @@ export function ThoughtStudioView() {
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => void safeCopyToClipboard(aiComparison.after).then(() => pushToast({ tone: 'info', message: 'Copied AI suggestion.' }))}
+                onClick={() => void safeCopyToClipboard(aiComparison.after).then(({ok}) => pushToast(
+                  ok ? {tone: 'info', message: 'Copied AI suggestion.'} : {tone: 'warning', message: 'Select the suggestion and copy it manually.'}
+                ))}
               >
                 Copy
               </button>
@@ -776,10 +801,11 @@ export function ThoughtStudioView() {
             </div>
           </div>
 
+          {contentDraft !== aiComparison.original && <p role="status">The note has changed. Run the edit again before replacing text.</p>}
           <div className="split-2">
             <div style={{ padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--bg-subtle)', fontSize: '0.82rem', maxHeight: 220, overflowY: 'auto', whiteSpace: 'pre-wrap' }}>
               <div className="section-heading">Before</div>
-              {aiComparison.before.slice(0, 1200)}
+              {aiComparison.original.slice(aiComparison.start, aiComparison.end)}
             </div>
             <div style={{ padding: 10, borderRadius: 'var(--radius-sm)', background: 'var(--bg-subtle)', border: '1px solid color-mix(in srgb, var(--accent-primary) 35%, transparent)', fontSize: '0.82rem', maxHeight: 220, overflowY: 'auto', whiteSpace: 'pre-wrap' }}>
               <div className="section-heading" style={{ color: 'var(--accent-primary)' }}>After (Groq Draft)</div>

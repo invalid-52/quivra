@@ -33,6 +33,8 @@ export function CollectionsView() {
   const [capName, setCapName] = useState('');
   const [capDesc, setCapDesc] = useState('');
   const [capItems, setCapItems] = useState<string[]>([]);
+  const [relayCapsule, setRelayCapsule] = useState<string | null>(null);
+  const [relaySelection, setRelaySelection] = useState<string[]>([]);
 
   const activeItems = useMemo(() => items.filter((i) => i.status !== 'trashed'), [items]);
 
@@ -286,7 +288,7 @@ export function CollectionsView() {
                       <h3 style={{ fontSize: '1rem', fontWeight: 650 }}>{cap.name}</h3>
                       <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: 2 }}>{cap.description}</p>
                     </div>
-                    <div style={{ display: 'flex', gap: 5 }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
                       <button
                         type="button"
                         className={`btn btn-sm${isActive ? ' btn-primary' : ''}`}
@@ -294,7 +296,13 @@ export function CollectionsView() {
                       >
                         <Play size={12} /> {isActive ? 'Active' : 'Open'}
                       </button>
-                      <button className="btn btn-sm" onClick={()=>shareSnapshot(cap.name,cap.description||cap.name)}>Share via Relay</button>
+                      <button type="button" className="btn btn-sm" aria-expanded={relayCapsule === cap.id}
+                        onClick={() => {
+                          setRelayCapsule(relayCapsule === cap.id ? null : cap.id);
+                          setRelaySelection([]);
+                        }}>
+                        Share via Relay
+                      </button>
                       <button
                         type="button"
                         className="icon-btn"
@@ -317,6 +325,25 @@ export function CollectionsView() {
                     </div>
                   </div>
 
+                  {relayCapsule === cap.id && (
+                    <fieldset className="capsule-share">
+                      <legend>Choose what to include with the capsule description</legend>
+                      {resolvedItems.map(item => item && (
+                        <label key={item.id}>
+                          <input type="checkbox" checked={relaySelection.includes(item.id)}
+                            onChange={e => setRelaySelection(e.target.checked
+                              ? [...relaySelection, item.id]
+                              : relaySelection.filter(id => id !== item.id))} />
+                          {item.title}
+                        </label>
+                      ))}
+                      <button className="btn btn-primary btn-sm" type="button" onClick={() => {
+                        const selected = resolvedItems.flatMap(item => item && relaySelection.includes(item.id)
+                          ? [[item.title, item.content, item.url].filter(Boolean).join('\n')] : []);
+                        shareSnapshot(cap.name, [cap.description, ...selected].filter(Boolean).join('\n\n') || cap.name);
+                      }}>Preview Relay</button>
+                    </fieldset>
+                  )}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 12 }}>
                     {resolvedItems.length === 0 ? (
                       <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>No referenced items yet.</span>

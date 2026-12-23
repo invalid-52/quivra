@@ -135,7 +135,7 @@ test.describe('QUIVRA — The Cognitive Atlas E2E Verification', () => {
 
     await page.getByRole('button', { name: /^Account$/i }).click();
     await expect(page.getByText('Account & Cloud Identity')).toBeVisible();
-    await expect(page.getByRole('button', { name: /Continue with Google \(PKCE\)/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Continue with Google', exact: true })).toBeVisible();
 
     await page.getByRole('button', { name: /^Focus$/i }).click();
     await expect(page.getByText('Focus Environment')).toBeVisible();
@@ -183,6 +183,17 @@ test.describe('QUIVRA — The Cognitive Atlas E2E Verification', () => {
     await page.getByLabel('Open navigation menu').click();
     await expect(page.locator('.nav-rail.mobile-open')).toBeVisible();
     await page.getByLabel('Close navigation menu').click();
+  });
+
+  test('an unreachable sign-in service keeps the user in the local workspace', async ({page}) => {
+    await page.route('**/auth/v1/settings', route => route.abort('failed'));
+    await page.goto('/account');
+    const google = page.getByRole('button', {name: 'Continue with Google'});
+    test.skip(await google.isDisabled(), 'Cloud environment not configured');
+    await google.click();
+    await expect(page.getByText(/QUIVRA Cloud is unreachable/)).toBeVisible();
+    await expect(google).toBeEnabled();
+    await expect(page).toHaveURL(/\/account$/);
   });
 
   test('/auth/callback handles OAuth error query safely and lets user return', async ({ page }) => {
