@@ -3,6 +3,8 @@
 **QUIVRA**
 Crafted by **RHLIVERSE**
 
+The [MIT License](LICENSE) applies to independently owned QUIVRA source code. Third-party components, fonts and artwork retain their respective licenses and copyright notices.
+
 ## Product Attribution & Legacy Notice
 - The Paper Atlas interface is part of QUIVRA by RHLIVERSE.
 - Legacy `second-brain-v1` `localStorage` data is preserved and migrated non-destructively for user continuity.
