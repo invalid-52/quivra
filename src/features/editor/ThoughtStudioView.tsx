@@ -23,12 +23,12 @@ import {
   Undo2,
 } from 'lucide-react';
 import { useWorkspace } from '../../app/WorkspaceContext';
-import type { EditorMode, KnowledgeType } from '../../types/quivra';
+import type { EditorMode, KnowledgeItem, KnowledgeType } from '../../types/quivra';
 import { BUILTIN_TYPE_META, resolveTypeMeta } from '../../utils/defaults';
 import { estimateReadingTime, formatRelativeTime } from '../../utils/dates';
 import { MarkdownView } from '../../components/MarkdownView';
 import { extractWikilinkTargets } from '../../utils/markdown';
-import { safeCopyToClipboard, validateAttachmentFile } from '../../utils/security';
+import { safeCopyToClipboard, validateAttachmentFile, validateExternalUrl } from '../../utils/security';
 import { exportItemToMarkdown } from '../../storage/backup';
 import { runQuivraAI } from '../../intelligence/quivraIntelligence';
 
@@ -90,7 +90,8 @@ export function ThoughtStudioView() {
   const [categoryDraft, setCategoryDraft] = useState('');
   const [undoStack, setUndoStack] = useState<string[]>([]);
   const [redoStack, setRedoStack] = useState<string[]>([]);
-  const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
+  const [saveState, setSaveState] = useState<'saved' | 'saving' | 'failed'>('saved');
+  const [draftBase, setDraftBase] = useState<KnowledgeItem | null>(null);
   const [recoveryCandidate, setRecoveryCandidate] = useState<string | null>(null);
   const [showRevisions, setShowRevisions] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
@@ -108,6 +109,7 @@ export function ThoughtStudioView() {
   useEffect(() => {
     if (!selectedItem) {
       currentIdRef.current = null;
+      setDraftBase(null);
       return;
     }
     if (!selectedItemId) {
@@ -115,6 +117,7 @@ export function ThoughtStudioView() {
     }
     if (currentIdRef.current !== selectedItem.id) {
       currentIdRef.current = selectedItem.id;
+      setDraftBase(selectedItem);
       setAiComparison(null);
       setTitleDraft(selectedItem.title);
       setContentDraft(selectedItem.content);
@@ -138,25 +141,45 @@ export function ThoughtStudioView() {
     }
   }, [selectedItem]);
 
-  // Autosave with debounce
+  // Only save edits made after the corresponding draft has loaded.
   useEffect(() => {
-    if (!selectedItem) return;
-    const dirty =
-      titleDraft !== selectedItem.title ||
-      contentDraft !== selectedItem.content ||
-      urlDraft !== (selectedItem.url ?? '') ||
-      sourceDraft !== (selectedItem.source ?? '') ||
-      categoryDraft !== (selectedItem.category ?? '');
-
-    if (!dirty) return;
+    if (!selectedItem || !draftBase || draftBase.id !== selectedItem.id) return;
+    const normalizedUrl = urlDraft.trim() ? validateExternalUrl(urlDraft) : null;
+    const matches = (item: KnowledgeItem) =>
+      (titleDraft === item.title || (titleDraft.trim() || 'Untitled Knowledge') === item.title) &&
+      contentDraft === item.content &&
+      (urlDraft === (item.url ?? '') || (normalizedUrl?.valid ? normalizedUrl.sanitizedUrl === item.url :
+        normalizedUrl ? normalizedUrl.reason === item.unsafeUrlNotice : !item.url)) &&
+      sourceDraft.trim() === (item.source ?? '').trim() &&
+      categoryDraft.trim() === (item.category ?? '').trim();
+    const key = `${DRAFT_PREFIX}${authUser?.id ?? 'guest'}:${selectedItem.id}`;
+    if (matches(selectedItem)) {
+      setDraftBase(selectedItem);
+      setSaveState(normalizedUrl && !normalizedUrl.valid ? 'failed' : 'saved');
+      if (!recoveryCandidate) {
+        try { localStorage.removeItem(key); } catch { /* Local storage may be disabled. */ }
+      }
+      return;
+    }
+    if (matches(draftBase)) {
+      // A cloud update arrived while the editor was clean. Adopt it without writing it back.
+      setDraftBase(selectedItem);
+      setTitleDraft(selectedItem.title);
+      setContentDraft(selectedItem.content);
+      setUrlDraft(selectedItem.url ?? '');
+      setSourceDraft(selectedItem.source ?? '');
+      setCategoryDraft(selectedItem.category ?? '');
+      return;
+    }
 
     setSaveState('saving');
     try {
-      localStorage.setItem(`${DRAFT_PREFIX}${authUser?.id ?? 'guest'}:${selectedItem.id}`, contentDraft);
+      localStorage.setItem(key, contentDraft);
     } catch {
       // Ignore storage quota issues for transient draft cache
     }
 
+    let cancelled = false;
     const timer = window.setTimeout(() => {
       void updateItem(selectedItem.id, {
         title: titleDraft.trim() || 'Untitled Knowledge',
@@ -164,18 +187,18 @@ export function ThoughtStudioView() {
         url: urlDraft,
         source: sourceDraft.trim() || undefined,
         category: categoryDraft.trim() || undefined,
-      }).then(() => {
-        setSaveState('saved');
-        try {
-          localStorage.removeItem(`${DRAFT_PREFIX}${authUser?.id ?? 'guest'}:${selectedItem.id}`);
-        } catch {
-          // ignore
-        }
+      }).catch(() => {
+        if (cancelled) return;
+        setSaveState('failed');
+        pushToast({tone: 'error', message: 'This edit could not be saved. Keep a copy and check device storage.'});
       });
     }, 380);
 
-    return () => window.clearTimeout(timer);
-  }, [selectedItem, titleDraft, contentDraft, urlDraft, sourceDraft, categoryDraft, updateItem]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [selectedItem, draftBase, titleDraft, contentDraft, urlDraft, sourceDraft, categoryDraft, updateItem, authUser?.id, recoveryCandidate, pushToast]);
 
   const metrics = useMemo(() => estimateReadingTime(contentDraft), [contentDraft]);
 
@@ -414,8 +437,8 @@ export function ThoughtStudioView() {
             <Plus size={13} /> New
           </button>
 
-          <span style={{ fontSize: '0.75rem', color: saveState === 'saving' ? 'var(--accent-amber)' : 'var(--accent-primary)' }}>
-            {saveState === 'saving' ? 'Autosaving…' : 'Saved'}
+          <span role="status" aria-label="Note save status" style={{ fontSize: '0.75rem', color: saveState !== 'saved' ? 'var(--accent-amber)' : 'var(--accent-primary)' }}>
+            {saveState === 'saving' ? 'Autosaving…' : saveState === 'failed' ? 'Not saved' : 'Saved'}
           </span>
         </div>
 

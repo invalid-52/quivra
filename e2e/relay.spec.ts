@@ -62,7 +62,12 @@ test('shares only the selected editor text and waits for approval', async ({ pag
   await page.getByRole('heading', { name:'Synthetic selection' }).click();
   await page.getByRole('button',{name:/Open in Studio/i}).click();
   const editor = page.getByLabel('Markdown editor');
+  await expect(editor).toHaveValue(/Synthetic selection/);
+  const saved = page.getByRole('status', {name:'Note save status'});
+  await expect(saved).toHaveText('Saved');
   await editor.fill('private excerpt private');
+  await expect(saved).toHaveText('Autosaving…');
+  await expect(saved).toHaveText('Saved');
   await editor.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(8,15));
   await page.getByRole('button', {name:'Share via Relay',exact:true}).first().click();
   await expect(page.getByLabel('Entry 1 content')).toHaveValue('excerpt');

@@ -31,7 +31,7 @@ export default defineConfig(({ command }) => {
         }
       };
       for (const entry of Object.values(bundle)) {
-        if (entry.type === 'chunk' && (entry.isEntry || ['Landing','CaptureView', 'LibraryView', 'ThoughtStudioView'].includes(entry.name))) visit(entry.fileName);
+        if (entry.type === 'chunk' && (entry.isEntry || ['App', 'CaptureView', 'LibraryView', 'ThoughtStudioView'].includes(entry.name))) visit(entry.fileName);
       }
       const version = createHash('sha256').update([...files].sort().join('\n')).digest('hex').slice(0, 12);
       const worker = readFileSync('public/sw.js', 'utf8')

@@ -356,6 +356,12 @@ function RelaySession({ ownerId, lensEnabled, createItem }: SessionProps) {
     setManualCopy('');
     setNotice('');
   }
+  function confirmLeavingDraft(event: React.MouseEvent<HTMLAnchorElement>) {
+    if ((bytes || title.trim()) && !window.confirm('Leaving clears this draft. Copy the entries first, or continue to sign in.')) {
+      event.preventDefault();
+    }
+  }
+
   function openLensDraft(content: string) {
     if (!ownerId || !lensEnabled) return;
     const key = 'quivra-lens-draft:' + ownerId;
@@ -471,6 +477,12 @@ function RelaySession({ ownerId, lensEnabled, createItem }: SessionProps) {
         })}
       </nav>
       <div className="relay-surface" key={mode}>
+        {mode === 'create' && !ownerId && (
+          <p>
+            <a href="/account" onClick={confirmLeavingDraft}>Sign in before creating a Relay</a>. Leaving this page clears your draft.
+            Recipients can open your Relay without an account.
+          </p>
+        )}
         {mode === 'create' && (
           <form
             className="relay-create"
@@ -620,7 +632,7 @@ function RelaySession({ ownerId, lensEnabled, createItem }: SessionProps) {
                 Generate Relay Code
               </button>
             ) : (
-              <a href="/account">Sign in to generate a code ↗</a>
+              <a href="/account" onClick={confirmLeavingDraft}>Sign in to generate a code ↗</a>
             )}
           </form>
         )}
